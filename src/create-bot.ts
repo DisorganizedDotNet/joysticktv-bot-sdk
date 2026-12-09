@@ -108,6 +108,10 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
   function uninstalled(channelId: string) {
     // A control link from before the uninstall must not keep working (it could write data for a removed channel).
     if (store.channels.find(channelId)) store.channels.resetSecret(channelId);
+    // Tips that were still waiting for their handler go with the channel: the handler would run for a channel the
+    // bot no longer has, and the rows name viewers.
+    const dropped = store.pending.removeChannel(channelId);
+    if (dropped) log.warn("pending.removed", "unhandled tips were removed with the channel", { channel: channelId, count: dropped });
     try {
       def.onUninstall?.(channelId);
     } catch (e) {
@@ -147,24 +151,41 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       if (!installs.send(channelId, msg)) log.warn("send.dropped_no_gateway", "no gateway for channel; dropped a message", { channel: channelId, kind: msg.kind });
     });
   // Chat queued while `atomically` runs is held back until the database work has committed, and dropped if it didn't.
-  let held: (() => void)[] | null = null;
+  // One list per nested call: an inner one that succeeds hands its messages to the outer, which may still fail.
+  const held: (() => void)[][] = [];
   const sender: Sender = (channelId, msg) => {
-    if (held) held.push(() => deliver(channelId, msg));
+    const current = held.at(-1);
+    if (current) current.push(() => deliver(channelId, msg));
     else deliver(channelId, msg);
   };
   /**
    * Runs `fn` in one database transaction, holding back the chat it queues. If it throws, nothing it wrote is kept and
-   * nothing it said goes out, so it can be run again. A handler's own `db.transaction` nests inside as a savepoint.
+   * nothing it said goes out, so it can be run again.
+   *
+   * The transaction takes the database's write lock at the start (BEGIN IMMEDIATE), so nothing else can write between
+   * what `fn` reads and what it writes; a write through any other connection to the same file fails while it runs.
+   * Called inside itself, and for a handler's own `db.transaction`, it nests as a savepoint.
    */
   function atomically(fn: () => void) {
-    if (held) return fn(); // already inside one
-    const mine: (() => void)[] = (held = []);
+    const mine: (() => void)[] = [];
+    const outer = held.at(-1);
+    held.push(mine);
     try {
-      db.$client.transaction(fn)();
+      const tx = db.$client.transaction(fn);
+      if (outer) tx();
+      else tx.immediate();
     } finally {
-      held = null;
+      held.pop();
     }
-    for (const send of mine) send();
+    if (outer) return void outer.push(...mine);
+    for (const send of mine) {
+      try {
+        send();
+      } catch (e) {
+        // The database work is committed: a message that couldn't be queued must not undo it or stop the others.
+        log.error("send.failed", "a chat message couldn't be queued", {}, e);
+      }
+    }
   }
 
   const rt: Runtime<S> = {
@@ -324,8 +345,18 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       log.info("bot.start", `starting ${all.length} install(s)`, { build: BUILD, bun: Bun.version, installs: all.length, ids: all.map((i) => i.id).join(",") || "none" });
       for (const i of all) installs.start(i);
       running = true;
-      store.pruneSeen();
-      prune = setInterval(() => store.pruneSeen(), 3_600_000);
+      const housekeeping = () => {
+        try {
+          store.pruneSeen();
+          // Tips that were given up on name a viewer: they are kept a month for whoever runs the bot, then removed.
+          const old = store.pending.pruneAbandoned(30 * 86_400_000);
+          if (old) log.warn("pending.pruned", "tips given up on more than 30 days ago were removed", { count: old });
+        } catch (e) {
+          log.error("housekeeping.failed", "hourly clean-up failed", {}, e);
+        }
+      };
+      housekeeping();
+      prune = setInterval(housekeeping, 3_600_000);
       ipPrune = setInterval(pruneVisitors, 60_000);
       // Tips left unfinished (a failed handler, or a restart mid-way) are picked up again when their wait is over.
       retry = setInterval(() => {
@@ -369,6 +400,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       clearInterval(liveTimer);
       liveTimer = undefined;
       running = false;
+      pipeline.close();
       metrics.close();
       installs.stopAll();
       // Only a server that was started (tests never start one) can be stopped.

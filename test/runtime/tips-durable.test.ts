@@ -5,7 +5,7 @@ import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createBot, parseTip, type BotOptions, type Tip } from "../../src";
-import { TIP_FIRST_RUN_MS, TIP_RETRY_MS } from "../../src/runtime/pipeline";
+import { TIP_LEASE_MS, TIP_RETRY_MS } from "../../src/runtime/pipeline";
 import type { ErrorContext } from "../../src/telemetry";
 import { minimalCommands, testBot } from "../../src/testing";
 
@@ -48,7 +48,7 @@ test("a tip whose handler fails is tried again and counted exactly once; nothing
   expect(t.take()).toEqual([]);
   expect(t.bot.rt.store.blocks.list(t.CHANNEL)).toEqual([]);
   expect(pending().map((p) => [p.id, p.attempts, p.lastError])).toEqual([["paid-1", 1, "Error: database is busy"]]);
-  expect(logged("tip.retry_scheduled")[0]).toMatchObject({ event_id: "paid-1", failures: 1, retry_in_s: TIP_RETRY_MS[0]! / 1000 });
+  expect(logged("tip.retry_scheduled")[0]).toMatchObject({ event_id: "paid-1", runs: 1, retry_in_s: TIP_RETRY_MS[0]! / 1000 });
   expect(errors).toHaveLength(1);
 
   t.bot.retryPending(); // too soon
@@ -98,7 +98,7 @@ test("after every retry fails the tip is given up on loudly, and stays where it 
   }
   expect(calls).toBe(TIP_RETRY_MS.length + 1);
   expect(logged("tip.abandoned")).toHaveLength(1);
-  expect(logged("tip.abandoned")[0]).toMatchObject({ level: "error", event_id: "paid-2", amount: 750, failures: TIP_RETRY_MS.length + 1 });
+  expect(logged("tip.abandoned")[0]).toMatchObject({ level: "error", event_id: "paid-2", amount: 750, runs: TIP_RETRY_MS.length + 1 });
   expect(errors.at(-1)!.context).toEqual({ where: "onTip", channelId: t.CHANNEL });
   expect(pending().map((p) => [p.id, p.attempts])).toEqual([["paid-2", TIP_RETRY_MS.length + 1]]);
 
@@ -126,8 +126,8 @@ test("an async handler that rejects is retried too, and one still running is nev
 
   t.advance(TIP_RETRY_MS[0]! / 1000);
   t.bot.retryPending(); // second run starts and waits on `gate`
-  t.advance(3600);
-  t.bot.retryPending(); // its wait is long over, but it is still running
+  t.advance(TIP_LEASE_MS / 1000 - 1);
+  t.bot.retryPending(); // still running, and still holding the tip
   expect(calls).toBe(2);
   release();
   await t.flush();
@@ -135,18 +135,91 @@ test("an async handler that rejects is retried too, and one still running is nev
   expect(pending()).toEqual([]);
 });
 
+test("a handler that never finishes doesn't hold its tip for ever: it is started again, a limited number of times, then given up on", async () => {
+  let calls = 0;
+  const { t, logged, pending } = harness({ onTip: () => (calls++, new Promise<void>(() => {})) });
+  t.tip("kat", 60, { id: "hung-1" });
+  for (let i = 0; i < 10; i++) {
+    t.advance(TIP_LEASE_MS / 1000); // the run's hold on the tip runs out (nothing renews it on this clock)
+    t.bot.retryPending();
+  }
+  expect(calls).toBe(TIP_RETRY_MS.length + 1);
+  expect(logged("tip.abandoned")).toHaveLength(1);
+  expect(pending().map((p) => p.id)).toEqual(["hung-1"]);
+  t.bot.stop();
+});
+
+test("a bot that must never run a tip twice sets tipRetries to 0: one failed run is reported and kept, not repeated", () => {
+  let calls = 0;
+  const lines: any[] = [];
+  const t = testBot((opts: BotOptions) =>
+    createBot(
+      {
+        info: { name: "Once", slug: "once", command: "once", emoji: "1️⃣", operatorName: "Test", contactEmail: "" },
+        scopes: [],
+        ...minimalCommands,
+        tipRetries: 0,
+        onTip: () => {
+          calls++;
+          throw new Error("failed after changing something in memory");
+        },
+      },
+      { ...opts, logSink: (level, line) => void lines.push({ level, ...JSON.parse(line) }) },
+    ),
+  );
+  t.tip("kat", 300, { id: "once-1" });
+  t.advance(86_400);
+  t.bot.retryPending();
+  expect(calls).toBe(1);
+  expect(lines.filter((l) => l.event === "tip.abandoned")).toHaveLength(1);
+  expect(t.bot.rt.store.pending.all().map((p) => p.id)).toEqual(["once-1"]);
+});
+
+test("the handler is told which run this is, and when the tip arrived", () => {
+  const runs: [number | undefined, boolean][] = [];
+  const { t } = harness({
+    onTip: (_bot, _ctx, tip) => {
+      runs.push([tip.attempt, tip.receivedAt !== undefined]);
+      if (runs.length === 1) throw new Error("once");
+    },
+  });
+  t.tip("kat", 5, { id: "n1" });
+  t.advance(TIP_RETRY_MS[0]! / 1000);
+  t.bot.retryPending();
+  expect(runs).toEqual([
+    [1, false],
+    [2, true],
+  ]);
+});
+
+test("a handler that returns something promise-like is waited for, and its later failure is seen", async () => {
+  let calls = 0;
+  const { t, pending, logged } = harness({
+    onTip: (() => {
+      calls++;
+      return { then: (_ok: () => void, fail: (e: Error) => void) => setTimeout(() => fail(new Error("failed later")), 5) };
+    }) as any,
+  });
+  t.tip("kat", 700, { id: "thenable-1" });
+  expect(pending()).toHaveLength(1); // not finished just because it returned
+  await Bun.sleep(30);
+  expect(logged("handler.failed")).toHaveLength(1);
+  expect(pending().map((p) => p.lastError)).toEqual(["Error: failed later"]);
+  expect(calls).toBe(1);
+});
+
 test("a tip taken in before the process stopped is handled after it starts again", () => {
   const path = join(tmpdir(), `sdk-tips-${crypto.randomUUID()}.sqlite`);
   const counted: string[] = [];
   const first = harness({ onTip: () => {} }, { config: { dbPath: path } });
   // As if the process died right after taking the tip in: stored, its handler never ran.
-  first.t.bot.rt.store.pending.accept("paid-3", "tipped", "ch1", { eventId: "paid-3", channelId: "ch1", username: "kat", amount: 900 }, TIP_FIRST_RUN_MS);
+  first.t.bot.rt.store.pending.accept("paid-3", "tipped", "ch1", { eventId: "paid-3", channelId: "ch1", username: "kat", amount: 900 }, TIP_LEASE_MS);
   first.t.bot.db.$client.close();
 
   const second = harness({ onTip: (_bot, _ctx, tip) => void counted.push(`${tip.username}:${tip.amount}`) }, { config: { dbPath: path } });
   second.t.bot.retryPending(); // within the first run's head start: left alone
   expect(counted).toEqual([]);
-  second.t.advance(TIP_FIRST_RUN_MS / 1000);
+  second.t.advance(TIP_LEASE_MS / 1000);
   second.t.bot.retryPending();
   expect(counted).toEqual(["kat:900"]);
   expect(second.pending()).toEqual([]);
