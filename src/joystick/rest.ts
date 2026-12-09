@@ -4,7 +4,7 @@
 //
 // Request bodies are typed from Joystick's docs. Joystick documents few response shapes, so responses are typed only
 // where it does; the rest are `unknown` for the caller to check.
-import type { JoystickApi } from "./api";
+import type { JoystickApi } from "./http";
 
 export type Page = { page?: number; perPage?: number };
 export type Paginated<T> = {

@@ -1,8 +1,8 @@
 import { treaty } from "@elysiajs/eden";
-import type { BotConfig } from "./config";
-import type { Bot, BotOptions } from "./create-bot";
-import type { MessageKind } from "./outbox";
-import { defineCommands } from "./commands";
+import type { BotConfig } from "../runtime/config";
+import type { Bot, BotOptions } from "../runtime/bot";
+import type { MessageKind } from "../runtime/outbox";
+import { defineCommands } from "../runtime/commands";
 
 /** For test bots that don't care about commands: just a bare `!<word>` that does nothing. */
 export const minimalCommands = {

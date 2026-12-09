@@ -1,19 +1,19 @@
 import { Elysia, NotFoundError, t } from "elysia";
-import { createJoystickApi, JoystickApiError } from "./api";
+import { createJoystickApi, JoystickApiError } from "../joystick/http";
 import { loadConfig, type BotConfig } from "./config";
-import { CONTROL_HEADER, CONTROL_PATH, controlRoutes } from "./control";
+import { CONTROL_HEADER, CONTROL_PATH, controlRoutes } from "../web/control";
 import { chatSafe } from "./safety/safe-text";
-import { openDb } from "./db";
-import { createLogger, type Logger, type LogSink } from "./log";
-import { createOAuth, Gateway, REFRESH_EARLY_MS, type Fetch } from "./joystick";
-import { joystickClient } from "./rest";
+import { openDb } from "../storage/db";
+import { createLogger, type Logger, type LogSink } from "../telemetry/log";
+import { createOAuth, Gateway, REFRESH_EARLY_MS, type Fetch } from "../joystick/client";
+import { joystickClient } from "../joystick/rest";
 import { createPipeline, HELP_COOLDOWN } from "./pipeline";
 import type { VerbSpec, Verbs } from "./commands";
 import { systemClock, WindowLimiter, type Clock } from "./safety/limits";
 import { builtInSettings, resolveSettings, type SettingsSchema, type SettingsValues } from "./settings";
-import { staticSite } from "./static";
-import { liveChange, parseStreamEvent, parseUninstall } from "./events";
-import { createStore, tokenScope, type Install } from "./store";
+import { staticSite } from "../web/static";
+import { liveChange, parseStreamEvent, parseUninstall } from "../joystick/events";
+import { createStore, tokenScope, type Install } from "../storage/store";
 import type { BotDefinition, ChannelCtx, Runtime, Sender } from "./types";
 
 /** Identifies this build for clients: the GIT_COMMIT it was built from when that's set, else a random id per start. */

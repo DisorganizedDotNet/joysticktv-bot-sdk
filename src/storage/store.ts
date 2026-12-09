@@ -1,7 +1,7 @@
 import { and, desc, eq, isNotNull, lt, sql } from "drizzle-orm";
 import type { SdkDb } from "./db";
 import { blockedUsers, channelSettings, installs, seenEvents } from "./schema";
-import type { Clock } from "./safety/limits";
+import type { Clock } from "../runtime/safety/limits";
 
 export type Install = typeof installs.$inferSelect;
 export type Tokens = Pick<Install, "accessToken" | "refreshToken" | "expiresAt">;

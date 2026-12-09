@@ -1,4 +1,4 @@
-import type { Logger } from "./log";
+import type { Logger } from "../telemetry/log";
 
 export type MessageKind = "tip" | "command" | "whisper";
 /** `important`: never dropped when too many announcements are waiting (e.g. "Goal reached!"). */

@@ -2,11 +2,11 @@
 // public, repeated deliveries, refused actions, moderation, and the REST endpoints.
 import { afterEach, expect, test } from "bun:test";
 import { createBot, defineCommands, eventData, joystickClient, parseChatEdit, parseStreamEvent, type BotOptions, type ChatEdit, type JoystickApi } from "../src";
-import { loadConfig } from "../src/config";
-import { createOAuth, Gateway, type OAuth } from "../src/joystick";
-import { createLogger, type LogLevel } from "../src/log";
-import type { Install, Store } from "../src/store";
-import { testBot } from "../src/testing";
+import { loadConfig } from "../src/runtime/config";
+import { createOAuth, Gateway, type OAuth } from "../src/joystick/client";
+import { createLogger, type LogLevel } from "../src/telemetry/log";
+import type { Install, Store } from "../src/storage/store";
+import { testBot } from "../src/testing/test-bot";
 
 const MIGRATIONS = new URL("./migrations", import.meta.url).pathname;
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });

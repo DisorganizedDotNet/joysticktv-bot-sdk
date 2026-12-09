@@ -168,7 +168,7 @@ describe("presence and stream events", () => {
 
 // Joystick drops anything that looks like an HTML tag from chat ("!tip <amount> dare1" showed as "!tip dare1").
 test("outgoing chat turns <placeholders> into plain words and leaves lone brackets alone", async () => {
-  const { chatSafe } = await import("../src/safety/safe-text");
+  const { chatSafe } = await import("../src/runtime/safety/safe-text");
   expect(chatSafe("Chip in with: !tip <amount> dare1")).toBe("Chip in with: !tip amount dare1");
   expect(chatSafe("!auction start <minutes> <starting bid> <item>")).toBe("!auction start minutes starting bid item");
   expect(chatSafe("love you <3 and 2 > 1")).toBe("love you <3 and 2 > 1");

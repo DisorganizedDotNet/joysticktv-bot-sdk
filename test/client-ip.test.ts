@@ -2,7 +2,7 @@
 // so a header anyone can send never changes whose limit a request counts against.
 import { expect, test } from "bun:test";
 import { createBot, type BotDefinition, type BotOptions } from "../src";
-import { minimalCommands, testBot } from "../src/testing";
+import { minimalCommands, testBot } from "../src/testing/test-bot";
 
 const MIGRATIONS = new URL("./migrations", import.meta.url).pathname;
 const makeBot = (clientIp?: BotDefinition<{}>["clientIp"]) => (opts: BotOptions) =>

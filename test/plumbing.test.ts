@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { openDb } from "../src/db";
-import { TokenError } from "../src/joystick";
-import { Outbox } from "../src/outbox";
-import { createStore, tokenChannel, tokenScope } from "../src/store";
+import { openDb } from "../src/storage/db";
+import { TokenError } from "../src/joystick/client";
+import { Outbox } from "../src/runtime/outbox";
+import { createStore, tokenChannel, tokenScope } from "../src/storage/store";
 
 const MIGRATIONS = new URL("./migrations", import.meta.url).pathname;
 

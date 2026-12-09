@@ -1,9 +1,9 @@
 import { Elysia, NotFoundError, t } from "elysia";
-import { WHISPER_SCOPE } from "./pipeline";
-import { usernameShaped } from "./safety/safe-text";
-import { resolveSettings, settingsError, type SettingDef, type SettingsSchema } from "./settings";
-import type { ChannelRow } from "./store";
-import type { BotDefinition, Runtime } from "./types";
+import { WHISPER_SCOPE } from "../runtime/pipeline";
+import { usernameShaped } from "../runtime/safety/safe-text";
+import { resolveSettings, settingsError, type SettingDef, type SettingsSchema } from "../runtime/settings";
+import type { ChannelRow } from "../storage/store";
+import type { BotDefinition, Runtime } from "../runtime/types";
 
 export type SettingField = SettingDef & { key: string; group: string };
 
