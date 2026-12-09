@@ -1,7 +1,7 @@
 // The outgoing queue's journal: every waiting message is on record until the instant it is sent, a message is sent
 // only by whoever deleted its record, and a journal that fails never stops chat.
 import { expect, test } from "bun:test";
-import { MAX_TIPS_WAITING, MAX_WAIT_MS, Outbox, type Journal, type Outgoing } from "../../src/runtime/outbox";
+import { JOURNAL_BUSY_MS, MAX_TIPS_WAITING, MAX_WAIT_MS, Outbox, type Journal, type Outgoing } from "../../src/runtime/outbox";
 import { createBot } from "../../src";
 import { minimalCommands } from "../../src/testing";
 
@@ -16,9 +16,11 @@ function memoryJournal() {
       rows.set(next, { channelId, msg, at });
       return next++;
     },
-    take(row) {
+    take(row, channelId, msg, at) {
       state.takes++;
       if (state.failTake) throw new Error("database is locked");
+      const held = rows.get(row);
+      if (!held || held.channelId !== channelId || held.msg.text !== msg.text || held.at !== at) return false;
       return rows.delete(row);
     },
   };
@@ -71,9 +73,10 @@ test("a journal that can't record never stops chat: the message waits in memory 
   await Bun.sleep(60);
   expect(sent).toEqual(["a", "b"]);
   expect(warnings).toEqual(["outbox.journal_failed"]);
+  expect(j.state.adds).toBe(1); // the second message didn't wait on the journal at all
 });
 
-test("a record that can't be taken right now is tried again, not sent on a guess; one that is already gone is not sent at all", async () => {
+test("a record that can't be taken right now is tried again later, not sent on a guess; one that is already gone is not sent at all", async () => {
   const j = memoryJournal();
   const sent: string[] = [];
   const box = new Outbox((_c, m) => void sent.push(m.text), 10, 5, undefined, undefined, { journal: j.journal });
@@ -82,7 +85,10 @@ test("a record that can't be taken right now is tried again, not sent on a guess
   await Bun.sleep(40);
   expect(sent).toEqual([]);
   j.state.failTake = false;
-  await Bun.sleep(1100); // the retry
+  await Bun.sleep(1200);
+  expect(sent).toEqual([]); // left alone for a while: a locked database makes every try wait with everything stopped
+  expect(j.state.takes).toBe(1);
+  await Bun.sleep(JOURNAL_BUSY_MS);
   expect(sent).toEqual(["held"]);
 
   // Two processes on one database read the same waiting messages back: each message is sent by exactly one of them.
@@ -100,7 +106,7 @@ test("a record that can't be taken right now is tried again, not sent on a guess
   await Bun.sleep(150);
   expect([...a, ...b].sort()).toEqual(["m0", "m1", "m2", "m3", "m4", "m5"]);
   expect(shared.rows.size).toBe(0);
-});
+}, 15_000);
 
 test("messages that are dropped (too many waiting, or too old) leave the record too", async () => {
   const j = memoryJournal();
@@ -129,10 +135,29 @@ test("the store's record: taken by exactly one caller, kept per channel, removed
     ["whisper", "psst", "kat", true],
     ["command", "pong", null, false],
   ]);
-  expect(out.take(a)).toBe(true);
-  expect(out.take(a)).toBe(false);
+  expect(out.take(a, "ch2", { text: "psst" }, now)).toBe(false); // not that channel's
+  expect(out.take(a, "ch1", { text: "something else" }, now)).toBe(false); // the row holds another message
+  expect(out.take(a, "ch1", { text: "psst" }, now)).toBe(true);
+  expect(out.take(a, "ch1", { text: "psst" }, now)).toBe(false);
   expect(out.prune(MAX_WAIT_MS)).toBe(1);
   expect(out.removeChannel("ch1")).toBe(1);
   expect(out.count()).toBe(0);
   void b;
+});
+
+test("a row id that comes round again after a rollback never sends the rolled-back text or swallows the real message", async () => {
+  // A handler says "A" inside its own transaction, which fails and is rolled back; then it says "B". The database
+  // gives B the id A had.
+  const j = memoryJournal();
+  const sent: string[] = [];
+  const box = new Outbox((_c, m) => void sent.push(m.text), 5, 50, undefined, undefined, { journal: j.journal });
+  const at = Date.now();
+  const rowA = j.journal.add("ch", cmd("A"), at);
+  j.rows.delete(rowA); // rolled back
+  j.rows.set(rowA, { channelId: "ch", msg: cmd("B"), at }); // the same id, another message
+  box.enqueue("ch", cmd("A"), { row: rowA, at });
+  box.enqueue("ch", cmd("B"), { row: rowA, at });
+  await Bun.sleep(60);
+  expect(sent).toEqual(["B"]);
+  expect(j.rows.size).toBe(0);
 });

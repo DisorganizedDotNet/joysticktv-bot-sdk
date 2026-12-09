@@ -22,6 +22,9 @@ export function fakeJoystick() {
   const tokens = (i: FakeInstall) => Response.json({ access_token: i.access, token_type: "Bearer", expires_in: 864000, refresh_token: i.refresh });
 
   const server = Bun.serve({
+    // 127.0.0.1, not every address: a listener on every address can be given a port number that another program
+    // already holds on 127.0.0.1, and requests to 127.0.0.1 then go to that program, not here.
+    hostname: "127.0.0.1",
     port: 0,
     async fetch(req, srv) {
       const url = new URL(req.url);
@@ -106,13 +109,12 @@ export function fakeJoystick() {
     tokenCalls,
     sockets,
     /**
-     * A port for a bot under test to listen on: free right now, and never this fake's own. A bot's web server listens
-     * with port reuse on, so on some systems "any free port" can turn out to be a port something else is already
-     * listening on, this fake included; the bot's requests to "Joystick" would then be answered by the bot itself.
+     * A port for a bot under test to listen on: free on 127.0.0.1 right now, never this fake's own, and not handed
+     * out before.
      */
     freePort(): number {
       for (;;) {
-        const probe = Bun.serve({ port: 0, fetch: () => new Response("") });
+        const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
         const port = probe.port!;
         probe.stop(true);
         if (port !== server.port && !handedOut.has(port)) return handedOut.add(port), port;

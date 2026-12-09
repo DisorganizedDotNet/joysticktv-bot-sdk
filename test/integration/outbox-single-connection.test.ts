@@ -26,9 +26,7 @@ const until = async (what: () => boolean, ms = 6000) => {
   console.error(`waited ${ms} ms for: ${what}\n${describeWorld.map((d) => `  ${d()}`).join("\n")}\n` + recent.slice(-40).map((l) => `  ${l.t - start}ms ${l.level} ${l.event} ${l.install ?? ""} ${l.channel ?? ""} ${l.code ?? ""} ${(l.msg ?? "").slice(0, 90)} ${l.err ?? ""}`).join("\n"));
   return false;
 };
-// Everything a test started is fully stopped before the next one begins. A bot's web server that is still closing
-// keeps its port for a moment, and the system can hand that same port to the next test's servers (the bots listen
-// with port reuse on): requests then reach the wrong one.
+// Everything a test started is fully stopped before the next one begins.
 const cleanup: (() => unknown)[] = [];
 afterEach(async () => {
   for (const f of cleanup.splice(0).reverse()) {
@@ -52,6 +50,8 @@ function world() {
   describeWorld.length = 0;
   describeWorld.push(() => `fake Joystick on port ${joystick.port}: token requests ${JSON.stringify(joystick.tokenCalls)}, sockets ${joystick.sockets.size}, REST calls ${joystick.rest.length}; bots on ports ${botPorts.join(", ")}`);
   let failNext = false;
+  /** Runs inside the tip handler (so inside its transaction), with a way to say something in chat. */
+  let inside: ((say: (text: string) => void) => void) | undefined;
   /** `blockToken`: refresh requests carrying this text get a 503 (Joystick having a bad minute for one install). */
   const state = { blockToken: "" };
   function bot(config: Record<string, unknown> = {}): { bot: Bot } {
@@ -67,6 +67,7 @@ function world() {
             failNext = false;
             throw new Error("not this time");
           }
+          inside?.((text) => ctx.say(text));
           counted.push(`${t.channelId}:${t.amount}`);
         },
       },
@@ -83,13 +84,19 @@ function world() {
     b.start();
     botPorts.push(b.app.server!.port!);
     cleanup.push(async () => {
+      // The web server first, and wait for it: `bot.stop()` closes it without waiting.
+      if (b.app.server) await b.app.stop().catch(() => {});
       b.stop();
-      await b.app.stop().catch(() => {});
     });
     return { bot: b };
   }
   /** A streamer approves the bot: Joystick sends them back to the bot's callback (handed straight to the bot's app). */
-  const install = async (b: { bot: Bot }, channel: string) => expect((await b.bot.app.handle(new Request(`http://127.0.0.1/callback?code=${joystick.approve(channel)}&state=x`))).status).toBe(302);
+  const install = async (b: { bot: Bot }, channel: string) => {
+    const res = await b.bot.app.handle(new Request(`http://127.0.0.1/callback?code=${joystick.approve(channel)}&state=x`));
+    expect(res.status).toBe(302);
+    // A failed install redirects too, with the reason after the #: say so here, not at whatever the test waits for next.
+    expect(res.headers.get("location")).toStartWith(`/installed#c=${channel}&k=`);
+  };
   const tip = (channel: string, id: string, amount: number) => joystick.emit({ type: "tipped", id, channel_id: channel, text: "", data: { who: "kat", how_much: amount, tip_menu_item: null, is_test: false } });
   const chat = (channel: string, text: string, id: string) =>
     joystick.emit({ type: "new_message", id, channel_id: channel, text, data: { author: { username: "viewer", badges: {} }, streamer: { username: "s" }, text, visibility: "public" } });
@@ -102,7 +109,7 @@ function world() {
       db.close();
     }
   };
-  return { joystick, path, counted, logs, state, bot, install, tip, chat, said, rows, failNextTip: () => (failNext = true) };
+  return { joystick, path, counted, logs, state, bot, install, tip, chat, said, rows, failNextTip: () => (failNext = true), onCounted: (fn: typeof inside) => void (inside = fn) };
 }
 
 // ---------- chat that was waiting survives a restart ----------
@@ -171,6 +178,55 @@ test("while the connection is away nothing leaves the database; removing the bot
   w.joystick.emit({ type: "uninstalled", id: "u1", channel_id: "chA", text: "", data: { username: "a" } });
   expect(await until(() => w.rows("SELECT count(*) AS n FROM outgoing_messages")[0].n === 0)).toBe(true);
   expect(w.said("chA")).toEqual([]);
+});
+
+test("what a tip's handler says is on record before the handler's transaction ends, so a stop right after the commit can't lose it", async () => {
+  const w = world();
+  const a = w.bot();
+  await w.install(a, "chA");
+  expect(await until(() => w.joystick.subscribed("chA") === 1)).toBe(true);
+  // Looked at from inside the handler, through the bot's own connection: the thank-you is already a row.
+  let rowsSeenInside = -1;
+  w.onCounted(() => (rowsSeenInside = a.bot.rt.store.outgoing.count()));
+  w.tip("chA", "r1", 15);
+  expect(await until(() => w.counted.length === 1)).toBe(true);
+  expect(rowsSeenInside).toBe(1);
+});
+
+test("text said inside a transaction the handler itself rolled back is not sent, and doesn't swallow what is said next", async () => {
+  const w = world();
+  const a = w.bot();
+  await w.install(a, "chA");
+  expect(await until(() => w.joystick.subscribed("chA") === 1)).toBe(true);
+  w.onCounted((say) => {
+    try {
+      a.bot.db.transaction(() => {
+        say("part one, undone");
+        throw new Error("the handler changes its mind");
+      });
+    } catch {}
+    say("part two");
+  });
+  w.tip("chA", "rb1", 15);
+  expect(await until(() => w.said("chA").includes("part two"))).toBe(true);
+  await Bun.sleep(300);
+  expect(w.said("chA").sort()).toEqual(["part two", "thanks for 15"]);
+  expect(w.rows("SELECT count(*) AS n FROM outgoing_messages")[0].n).toBe(0);
+});
+
+test("a whisper that was waiting is still a whisper, to the same viewer, after a restart", async () => {
+  const w = world();
+  const a = w.bot({ sendIntervalMs: 60_000 });
+  await w.install(a, "chA");
+  expect(await until(() => w.joystick.subscribed("chA") === 1)).toBe(true);
+  a.bot.rt.say("chA", "first, goes out at once");
+  a.bot.rt.say("chA", "for your eyes only", "whisper", "kat");
+  expect(await until(() => w.said("chA").length === 1)).toBe(true);
+  a.bot.stop();
+  a.bot.db.$client.close();
+  w.bot();
+  expect(await until(() => w.joystick.actions.some((x) => x.data.action === "send_whisper"))).toBe(true);
+  expect(w.joystick.actions.filter((x) => x.data.text === "for your eyes only").map((x) => [x.data.action, x.data.username, x.channel])).toEqual([["send_whisper", "kat", "chA"]]);
 });
 
 // ---------- one connection for the whole bot ----------
@@ -244,6 +300,61 @@ test("single connection: when Joystick refuses the carrying install's token and 
   expect(await until(() => w.said(other).length === 1)).toBe(true);
   expect(a.bot.rt.store.installs.all().map((i) => i.channelId).sort()).toEqual(["chA", "chB"]); // refused is not revoked
   expect(w.joystick.sockets.size).toBe(1);
+});
+
+test("single connection: if removing the carrying install fails half-way (a busy database), another install still takes over", async () => {
+  const w = world();
+  const a = w.bot({ gatewayConnections: "single" });
+  for (const ch of ["chA", "chB", "chC"]) await w.install(a, ch);
+  expect(await until(() => [...w.joystick.sockets].filter((s) => s.data.subscribed).length === 1)).toBe(true);
+  const first = [...w.joystick.sockets][0].data.token;
+  const carrierChannel = [...w.joystick.installs.values()].find((i) => i.access === first)!.channel;
+  const other = ["chA", "chB", "chC"].find((c) => c !== carrierChannel)!;
+  const installs = a.bot.rt.store.installs as any;
+  const realRemove = installs.remove;
+  installs.remove = () => {
+    throw new Error("database is locked");
+  };
+  w.joystick.emit({ type: "uninstalled", id: "u1", channel_id: carrierChannel, text: "", data: { username: "x" } });
+  expect(await until(() => [...w.joystick.sockets].some((s) => s.data.subscribed && s.data.token !== first))).toBe(true);
+  installs.remove = realRemove;
+  w.chat(other, "!ping", "m1");
+  expect(await until(() => w.said(other).length === 1)).toBe(true);
+});
+
+test("single connection: a failure while an install is being set up doesn't leave the bot without a connection", async () => {
+  const w = world();
+  const a = w.bot({ gatewayConnections: "single" });
+  const channels = a.bot.rt.store.channels as any;
+  const realSetScope = channels.setScope;
+  let failing = true;
+  channels.setScope = (...args: unknown[]) => {
+    if (failing) throw new Error("database is locked");
+    return realSetScope(...args);
+  };
+  // The first install's set-up fails; it is not started. The next one must not find the bot's one connection
+  // "taken" by an install that never connected.
+  await a.bot.app.handle(new Request(`http://127.0.0.1/callback?code=${w.joystick.approve("chA")}&state=x`));
+  failing = false;
+  await w.install(a, "chB");
+  expect(await until(() => [...w.joystick.sockets].filter((s) => s.data.subscribed).length === 1)).toBe(true);
+  w.chat("chB", "!ping", "m1");
+  expect(await until(() => w.said("chB").length === 1)).toBe(true);
+});
+
+test("single connection: the heartbeat says nobody is connected while the one connection is down", async () => {
+  const w = world();
+  const a = w.bot({ gatewayConnections: "single" });
+  for (const ch of ["chA", "chB"]) await w.install(a, ch);
+  expect(await until(() => [...w.joystick.sockets].filter((s) => s.data.subscribed).length === 1)).toBe(true);
+  const beat = () => (a.bot.heartbeat(), w.logs.filter((l) => l.event === "bot.heartbeat").at(-1));
+  expect(await until(() => beat().connected === 2)).toBe(true); // the bot has heard the subscription was confirmed
+  expect(beat()).toMatchObject({ installs: 2, connected: 2 });
+  for (const i of w.joystick.installs.values()) i.active = false; // Joystick turns everyone away for now
+  w.state.blockToken = "refresh-";
+  [...w.joystick.sockets][0].close(1006, "gone");
+  expect(await until(() => beat().connected === 0)).toBe(true);
+  expect(beat()).toMatchObject({ installs: 2, connected: 0 });
 });
 
 test("per-install connections stay the default", async () => {

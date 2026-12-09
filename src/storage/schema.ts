@@ -39,7 +39,8 @@ export const pendingEvents = sqliteTable("pending_events", {
 /**
  * Chat messages and whispers waiting to go out. A row is written when a message is queued and deleted the moment it
  * is sent (or dropped), so a restart doesn't lose what was waiting. The text can name viewers and a whisper can carry
- * a control link: rows live for two minutes at most.
+ * a control link: nothing older than two minutes is ever sent, and what was left behind is deleted when the bot next
+ * starts or within the hour.
  */
 export const outgoingMessages = sqliteTable("outgoing_messages", {
   id: integer("id").primaryKey({ autoIncrement: true }),

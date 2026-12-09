@@ -178,7 +178,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     log.warn("send.dropped_no_gateway", "no gateway for channel; dropped a message", { channel: channelId, kind: msg.kind });
     if (recorded?.row !== undefined) {
       try {
-        store.outgoing.take(recorded.row);
+        store.outgoing.take(recorded.row, channelId, msg, recorded.at);
       } catch {}
     }
   };

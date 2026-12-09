@@ -218,9 +218,16 @@ export function createStore(db: SdkDb, clock: Clock, channelOf: (accessToken: st
       },
       /**
        * Takes a message to send it (or to drop it): deletes its row. True for exactly one caller; false if the row is
-       * already gone (sent or dropped elsewhere, or its channel was removed), and then it must not be sent.
+       * gone (sent or dropped elsewhere, its channel was removed, or the transaction that wrote it was rolled back),
+       * and then it must not be sent. The row must still hold that very message: ids come round again after a
+       * rollback, and another message may have the id by now.
        */
-      take: (id: number): boolean => db.delete(outgoingMessages).where(eq(outgoingMessages.id, id)).returning({ id: outgoingMessages.id }).all().length > 0,
+      take: (id: number, channelId: string, msg: { text: string }, at: number): boolean =>
+        db
+          .delete(outgoingMessages)
+          .where(and(eq(outgoingMessages.id, id), eq(outgoingMessages.channelId, channelId), eq(outgoingMessages.at, at), eq(outgoingMessages.text, msg.text)))
+          .returning({ id: outgoingMessages.id })
+          .all().length > 0,
       /** What is waiting for a channel, oldest first. */
       forChannel: (channelId: string) => db.select().from(outgoingMessages).where(eq(outgoingMessages.channelId, channelId)).orderBy(asc(outgoingMessages.id)).all(),
       /** A channel the bot was removed from: what was waiting for it goes too. Returns how many. */
