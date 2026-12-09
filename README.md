@@ -24,8 +24,9 @@ SDK does the rest:
 - **Joystick's REST API.** One typed method per documented endpoint: `rt.joystick(channelId).moderation.mute(id)`,
   `.tipMenus.list()`, `.followers()`, `.stream.update({ … })`.
 - **Streamer controls.** A settings schema and an HTTP API behind a secret link per channel, for a control page.
-- **Storage.** One SQLite file per bot, with [Drizzle](https://orm.drizzle.team) migrations.
-- **Logs.** One JSON object per line, never carrying usernames, chat text, tokens or control secrets.
+- **Storage.** One SQLite file per bot. The SDK migrates its own tables; yours use [Drizzle](https://orm.drizzle.team).
+- **Telemetry.** JSON logs, OpenTelemetry traces and metrics, an error hook and OpenFeature flags, none of it ever
+  carrying usernames, chat text, tokens or control secrets.
 
 It is for server-side bots: Joystick's "confidential" clients, which hold a client secret. The PKCE flow for desktop
 apps isn't included.
@@ -38,7 +39,6 @@ import { createBot, defineCommands } from "joysticktv-bot-sdk";
 createBot({
   info: { name: "Ping", slug: "ping", command: "ping", emoji: "🏓", operatorName: "You", contactEmail: "you@example.com" },
   scopes: ["chat:read", "chat:write"],
-  migrationsFolder: new URL("../drizzle", import.meta.url).pathname,
   commands: defineCommands({ status: { what: "Answers pong", reply: "chat" } }, { overlay: false }),
   handlers: { status: (ctx) => ctx.reply("pong") },
 }).start();
@@ -55,11 +55,28 @@ The bot reads its settings from the environment:
 | `PORT` | Port to listen on (default 3000) |
 | `DB_PATH` | The SQLite file (default `<slug>.sqlite`) |
 
-The SDK's own tables (`joysticktv-bot-sdk/schema`) go in your Drizzle schema next to your bot's, so one set of
-migrations covers both.
+The bot keeps its data in one SQLite file. The SDK creates and updates its own tables there; a bot's own tables are
+optional ([docs/migrations.md](docs/migrations.md)).
 
 If the bot runs behind a proxy or CDN, set `clientIp` on the bot definition so the per-visitor rate limit counts
 visitors and not the proxy.
+
+## Seeing what it does
+
+Logs are JSON lines. Traces and metrics go through OpenTelemetry, errors through one `onError` hook, and feature flags
+through OpenFeature: the SDK records, and your application decides where it goes
+([docs/telemetry.md](docs/telemetry.md), [examples/with-otel](examples/with-otel)).
+
+## Entry points
+
+| Import | For |
+|---|---|
+| `joysticktv-bot-sdk` | `createBot`, commands, types |
+| `joysticktv-bot-sdk/joystick` | Joystick's API on its own: OAuth, gateway, REST, events |
+| `joysticktv-bot-sdk/schema` | the SDK's tables, for your own queries |
+| `joysticktv-bot-sdk/testing` | the test harness |
+| `joysticktv-bot-sdk/telemetry` | `withSpan`, the logger, flag and error types |
+| `joysticktv-bot-sdk/commands`, `/settings`, `/types` | plain data a bot's web pages can import |
 
 ## Testing a bot
 
@@ -70,10 +87,10 @@ test send it tips and chat messages. Nothing in a test reaches the network.
 
 ```sh
 bun install
-scripts/checks.sh all    # everything CI runs: tests, typecheck, migrations, audit, secret scan, lint, code scan
+scripts/checks.sh all    # everything CI runs
 ```
 
-The scanners run from pinned Docker images, so `all` needs Docker. `scripts/checks.sh tests typecheck` needs only Bun.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the layout and the rules the tests hold.
 
 ## Security
 

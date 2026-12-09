@@ -76,6 +76,9 @@
   },
   "devDependencies": {
     "@opentelemetry/context-async-hooks": "3.1.2",
+    "@opentelemetry/exporter-metrics-otlp-http": "0.302.0",
+    "@opentelemetry/exporter-trace-otlp-http": "0.302.0",
+    "@opentelemetry/resources": "3.1.2",
     "@opentelemetry/sdk-metrics": "3.1.2",
     "@opentelemetry/sdk-trace": "3.1.2",
     "@types/bun": "1.4.5",

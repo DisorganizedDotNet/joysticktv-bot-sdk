@@ -200,6 +200,12 @@ export type BotDefinition<S extends SettingsSchema, V extends Verbs = Verbs> = {
   /** Runs once a second. */
   onTick?(): void;
   /**
+   * Runs when the bot is stopping (SIGTERM or SIGINT), after its connections and database have closed and before the
+   * process exits: the place to send what telemetry is still buffered. The process exits when it settles, or after
+   * five seconds.
+   */
+  onShutdown?(): void | Promise<void>;
+  /**
    * Every error the SDK catches: a handler or command that threw, a failed tick, a failed request. It has already been
    * logged and recorded on its trace; this is for sending it to whatever tracks your errors. `context.where` is a
    * handler or command name. Never called with a viewer's name or text, unless the error's own message carries one.

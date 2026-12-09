@@ -7,6 +7,7 @@
 #   secrets      gitleaks over the whole git history   workflows    actionlint + zizmor on .github/workflows
 #   shell        shellcheck                            sast         semgrep
 #   package      packs the SDK and uses it from a separate project
+#   examples     starts each example; the telemetry one must deliver a trace and metrics
 #
 # The scanners run from their publishers' images, pinned by digest: nothing is installed, and a new release can't change
 # what CI runs until the digest here changes. They get the repo read-only and, where they don't need it, no network.
@@ -118,8 +119,56 @@ TS
   rm -rf "$work"
 }
 
-[ $# -gt 0 ] || { sed -n '2,12p' "$0" >&2; exit 2; }
-[ "$1" = all ] && set -- tests typecheck migrations package audit secrets workflows shell sast
+# Starts each example the way a reader would and checks it works: the smallest bot answers /health, and the telemetry
+# example really delivers a trace and metrics to an OpenTelemetry endpoint (a stand-in here) before it exits.
+wait_for() {
+  i=0
+  while [ "$i" -lt 40 ]; do
+    curl -fsS -m 2 "$1" >/dev/null 2>&1 && return 0
+    i=$((i + 1))
+    sleep 0.25
+  done
+  return 1
+}
+check_examples() {
+  work=$(mktemp -d)
+  PORT=38411 DB_PATH="$work/ping.sqlite" bun run examples/ping-bot/bot.ts >"$work/ping.log" 2>&1 &
+  ping=$!
+  if ! wait_for http://127.0.0.1:38411/health; then
+    kill "$ping" 2>/dev/null || true
+    cat "$work/ping.log" >&2
+    echo "examples/ping-bot did not start" >&2
+    return 1
+  fi
+  kill "$ping" && wait "$ping" 2>/dev/null || true
+  echo "ok    examples/ping-bot"
+
+  bun run scripts/otlp-receiver.ts "$work/received" 38413 &
+  receiver=$!
+  sleep 0.5
+  PORT=38412 DB_PATH="$work/otel.sqlite" OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:38413 OTEL_SERVICE_NAME=points-bot \
+    bun run examples/with-otel/bot.ts >"$work/otel.log" 2>&1 &
+  bot=$!
+  if ! wait_for http://127.0.0.1:38412/health; then
+    kill "$bot" "$receiver" 2>/dev/null || true
+    cat "$work/otel.log" >&2
+    echo "examples/with-otel did not start" >&2
+    return 1
+  fi
+  kill "$bot" && wait "$bot" 2>/dev/null || true
+  { kill "$receiver" && wait "$receiver"; } 2>/dev/null || true
+  if grep -q '^/v1/traces .*HTTP GET' "$work/received" && grep -q '^/v1/metrics .*http.server.request.duration' "$work/received"; then
+    echo "ok    examples/with-otel (trace and metrics delivered on shutdown)"
+  else
+    echo "examples/with-otel delivered no telemetry:" >&2
+    cat "$work/received" "$work/otel.log" >&2 2>/dev/null || true
+    return 1
+  fi
+  rm -rf "$work"
+}
+
+[ $# -gt 0 ] || { sed -n '2,13p' "$0" >&2; exit 2; }
+[ "$1" = all ] && set -- tests typecheck migrations package examples audit secrets workflows shell sast
 for check in "$@"; do
   echo "==== $check"
   case "$check" in
@@ -132,6 +181,7 @@ for check in "$@"; do
     shell) check_shell ;;
     sast) check_sast ;;
     package) check_package ;;
+    examples) check_examples ;;
     *) echo "unknown check: $check" >&2; exit 2 ;;
   esac
 done
