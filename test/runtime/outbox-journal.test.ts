@@ -20,7 +20,8 @@ function memoryJournal() {
       state.takes++;
       if (state.failTake) throw new Error("database is locked");
       const held = rows.get(row);
-      if (!held || held.channelId !== channelId || held.msg.text !== msg.text || held.at !== at) return false;
+      if (!held || held.channelId !== channelId || held.at !== at) return false;
+      if (held.msg.text !== msg.text || held.msg.kind !== msg.kind || (held.msg.to ?? "") !== (msg.to ?? "") || !!held.msg.important !== !!msg.important) return false;
       return rows.delete(row);
     },
   };
@@ -135,10 +136,15 @@ test("the store's record: taken by exactly one caller, kept per channel, removed
     ["whisper", "psst", "kat", true],
     ["command", "pong", null, false],
   ]);
-  expect(out.take(a, "ch2", { text: "psst" }, now)).toBe(false); // not that channel's
-  expect(out.take(a, "ch1", { text: "something else" }, now)).toBe(false); // the row holds another message
-  expect(out.take(a, "ch1", { text: "psst" }, now)).toBe(true);
-  expect(out.take(a, "ch1", { text: "psst" }, now)).toBe(false);
+  const psst = { kind: "whisper", text: "psst", to: "kat", important: true };
+  expect(out.take(a, "ch2", psst, now)).toBe(false); // not that channel's
+  expect(out.take(a, "ch1", { ...psst, text: "something else" }, now)).toBe(false); // the row holds another message
+  expect(out.take(a, "ch1", { ...psst, to: "bob" }, now)).toBe(false); // the same words, for someone else
+  expect(out.take(a, "ch1", { kind: "command", text: "psst" }, now)).toBe(false); // the same words, for the whole chat
+  expect(out.take(a, "ch1", { ...psst, important: false }, now)).toBe(false);
+  expect(out.take(a, "ch1", psst, now + 1)).toBe(false); // queued at another moment
+  expect(out.take(a, "ch1", psst, now)).toBe(true);
+  expect(out.take(a, "ch1", psst, now)).toBe(false);
   expect(out.prune(MAX_WAIT_MS)).toBe(1);
   expect(out.removeChannel("ch1")).toBe(1);
   expect(out.count()).toBe(0);
@@ -160,4 +166,16 @@ test("a row id that comes round again after a rollback never sends the rolled-ba
   await Bun.sleep(60);
   expect(sent).toEqual(["B"]);
   expect(j.rows.size).toBe(0);
+});
+
+test("when the journal fails for one channel's queue, the others don't each wait on it too", async () => {
+  const j = memoryJournal();
+  const sent: string[] = [];
+  const journalPause = { until: 0 };
+  const boxes = [1, 2, 3].map(() => new Outbox((_c, m) => void sent.push(m.text), 5, 50, undefined, undefined, { journal: j.journal, journalPause }));
+  j.state.failAdd = true;
+  boxes.forEach((box, i) => box.enqueue(`ch${i}`, cmd(`m${i}`)));
+  await Bun.sleep(40);
+  expect(sent.sort()).toEqual(["m0", "m1", "m2"]);
+  expect(j.state.adds).toBe(1); // one try, one wait: not one per channel
 });

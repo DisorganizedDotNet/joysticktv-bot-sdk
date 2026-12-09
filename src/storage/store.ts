@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNotNull, lt, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import type { SdkDb } from "./db";
 import { blockedUsers, channelSettings, installs, outgoingMessages, pendingEvents, seenEvents } from "./schema";
 
@@ -222,10 +222,22 @@ export function createStore(db: SdkDb, clock: Clock, channelOf: (accessToken: st
        * and then it must not be sent. The row must still hold that very message: ids come round again after a
        * rollback, and another message may have the id by now.
        */
-      take: (id: number, channelId: string, msg: { text: string }, at: number): boolean =>
+      take: (id: number, channelId: string, msg: { kind: string; text: string; to?: string; important?: boolean }, at: number): boolean =>
         db
           .delete(outgoingMessages)
-          .where(and(eq(outgoingMessages.id, id), eq(outgoingMessages.channelId, channelId), eq(outgoingMessages.at, at), eq(outgoingMessages.text, msg.text)))
+          .where(
+            and(
+              eq(outgoingMessages.id, id),
+              eq(outgoingMessages.channelId, channelId),
+              eq(outgoingMessages.at, at),
+              eq(outgoingMessages.text, msg.text),
+              // Who it is for and how it is sent are part of what the message is: the same words may have been
+              // meant as a whisper to someone else, or for the whole chat.
+              eq(outgoingMessages.kind, msg.kind),
+              msg.to ? eq(outgoingMessages.recipient, msg.to) : or(isNull(outgoingMessages.recipient), eq(outgoingMessages.recipient, "")),
+              eq(outgoingMessages.important, !!msg.important),
+            ),
+          )
           .returning({ id: outgoingMessages.id })
           .all().length > 0,
       /** What is waiting for a channel, oldest first. */

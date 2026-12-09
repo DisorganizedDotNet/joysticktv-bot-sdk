@@ -214,6 +214,35 @@ test("text said inside a transaction the handler itself rolled back is not sent,
   expect(w.rows("SELECT count(*) AS n FROM outgoing_messages")[0].n).toBe(0);
 });
 
+test("the same words rolled back for one viewer and then said to another, or to the whole chat, go only where they were finally meant", async () => {
+  const w = world();
+  const a = w.bot();
+  await w.install(a, "chA");
+  expect(await until(() => w.joystick.subscribed("chA") === 1)).toBe(true);
+  const rt = a.bot.rt;
+  w.onCounted(() => {
+    try {
+      a.bot.db.transaction(() => {
+        rt.say("chA", "your link", "whisper", "alice");
+        throw new Error("undone");
+      });
+    } catch {}
+    rt.say("chA", "your link", "whisper", "bob");
+    try {
+      a.bot.db.transaction(() => {
+        rt.say("chA", "a secret", "command"); // to the whole chat, undone
+        throw new Error("undone");
+      });
+    } catch {}
+    rt.say("chA", "a secret", "whisper", "carol");
+  });
+  w.tip("chA", "wb1", 15);
+  expect(await until(() => w.joystick.actions.filter((x) => x.data.action === "send_whisper").length === 2)).toBe(true);
+  await Bun.sleep(400);
+  const out = w.joystick.actions.filter((x) => x.data.text === "your link" || x.data.text === "a secret").map((x) => `${x.data.action} ${x.data.username ?? "everyone"}: ${x.data.text}`);
+  expect(out.sort()).toEqual(["send_whisper bob: your link", "send_whisper carol: a secret"]);
+});
+
 test("a whisper that was waiting is still a whisper, to the same viewer, after a restart", async () => {
   const w = world();
   const a = w.bot({ sendIntervalMs: 60_000 });
@@ -322,25 +351,26 @@ test("single connection: if removing the carrying install fails half-way (a busy
   expect(await until(() => w.said(other).length === 1)).toBe(true);
 });
 
-test("single connection: a failure while an install is being set up doesn't leave the bot without a connection", async () => {
-  const w = world();
-  const a = w.bot({ gatewayConnections: "single" });
-  const channels = a.bot.rt.store.channels as any;
-  const realSetScope = channels.setScope;
-  let failing = true;
-  channels.setScope = (...args: unknown[]) => {
-    if (failing) throw new Error("database is locked");
-    return realSetScope(...args);
-  };
-  // The first install's set-up fails; it is not started. The next one must not find the bot's one connection
-  // "taken" by an install that never connected.
-  await a.bot.app.handle(new Request(`http://127.0.0.1/callback?code=${w.joystick.approve("chA")}&state=x`));
-  failing = false;
-  await w.install(a, "chB");
-  expect(await until(() => [...w.joystick.sockets].filter((s) => s.data.subscribed).length === 1)).toBe(true);
-  w.chat("chB", "!ping", "m1");
-  expect(await until(() => w.said("chB").length === 1)).toBe(true);
-});
+for (const mode of ["single", "per-install"] as const)
+  test(`${mode === "single" ? "single connection" : "per-install"}: a failure in the last part of an install's set-up doesn't stop its connection starting`, async () => {
+    const w = world();
+    const a = w.bot({ gatewayConnections: mode });
+    const channels = a.bot.rt.store.channels as any;
+    const realSetScope = channels.setScope;
+    // The install callback records the scope first; the call that fails is the one made while the connection is
+    // being started.
+    let calls = 0;
+    channels.setScope = (...args: unknown[]) => {
+      if (++calls === 2) throw new Error("database is locked");
+      return realSetScope(...args);
+    };
+    await w.install(a, "chA");
+    expect(calls).toBeGreaterThanOrEqual(2);
+    expect(await until(() => w.joystick.subscribed("chA") === 1)).toBe(true);
+    expect(w.logs.filter((l) => l.event === "install.setup_failed")).toHaveLength(1);
+    w.chat("chA", "!ping", "m1");
+    expect(await until(() => w.said("chA").length === 1)).toBe(true);
+  });
 
 test("single connection: the heartbeat says nobody is connected while the one connection is down", async () => {
   const w = world();
