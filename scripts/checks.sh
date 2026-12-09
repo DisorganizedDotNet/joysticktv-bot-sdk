@@ -37,7 +37,7 @@ check_typecheck() { bun run typecheck; }
 check_migrations() {
   bun run db:generate >/dev/null
   # What generating just changed or added, whether or not the existing files are committed yet.
-  changed=$(git diff --name-only -- test/migrations; git ls-files --others --exclude-standard -- test/migrations)
+  changed=$(git diff --name-only -- src/storage/migrations; git ls-files --others --exclude-standard -- src/storage/migrations)
   if [ -n "$changed" ]; then
     echo "the schema and its migrations disagree (run db:generate and commit the result):" >&2
     echo "$changed" >&2

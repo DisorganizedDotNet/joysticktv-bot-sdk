@@ -3,7 +3,6 @@ import { Elysia } from "elysia";
 import { amount, commandDocs, createBot, defineCommands, isStreamEnd, isStreamStart, JoystickApiError, length, number, optional, parseChat, percent, text, user, type BotOptions } from "../src";
 import { minimalCommands, testBot } from "../src/testing/test-bot";
 
-const MIGRATIONS = new URL("./migrations", import.meta.url).pathname;
 
 // A tiny bot that exercises every SDK feature.
 const echoCommands = defineCommands(
@@ -31,7 +30,6 @@ function makeEcho(opts: BotOptions) {
     {
       info: { name: "Echo", slug: "echo", command: "echo", emoji: "🔊", operatorName: "Test", contactEmail: "" },
       scopes: ["chat:read", "chat:write", "stream:read", "chat:whisper:write"],
-      migrationsFolder: MIGRATIONS,
       settings: {
         loud: { type: "boolean", label: "Shout", default: false },
         prefix: { type: "select", label: "Prefix", default: "say", options: [{ value: "say", label: "Say" }, { value: "yell", label: "Yell" }] },
@@ -277,7 +275,7 @@ describe("help", () => {
     const many = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`verb${"abcdefghijklmnopqrstuvwxyzabcdefghijklmn"[i]}`, { what: "v", reply: "chat" as const, args: [text("something")] }]));
     const commands = defineCommands({ status: { what: "s" }, ...many }, { overlay: false });
     const handlers = Object.fromEntries(Object.keys(commands.verbs).map((v) => [v, () => {}]));
-    const b = testBot((opts) => createBot({ info: { name: "Many", slug: "many", command: "many", emoji: "📚", operatorName: "", contactEmail: "" }, scopes: [], migrationsFolder: MIGRATIONS, commands, handlers: handlers as any }, opts));
+    const b = testBot((opts) => createBot({ info: { name: "Many", slug: "many", command: "many", emoji: "📚", operatorName: "", contactEmail: "" }, scopes: [], commands, handlers: handlers as any }, opts));
     b.chat("Host", "!many help", { badges: ["streamer"] });
     const parts = b.take();
     expect(parts.length).toBeGreaterThan(1);
@@ -337,7 +335,7 @@ describe("overlay", () => {
 });
 
 describe("command definitions", () => {
-  const base = { info: { name: "X", slug: "x", command: "x", emoji: "x", operatorName: "", contactEmail: "" }, scopes: [], migrationsFolder: MIGRATIONS };
+  const base = { info: { name: "X", slug: "x", command: "x", emoji: "x", operatorName: "", contactEmail: "" }, scopes: [] };
 
   test("the grammar refuses verbs it doesn't allow", () => {
     expect(() => defineCommands({ status: { what: "s" }, help: { what: "h", reply: "chat" } }, { overlay: false })).toThrow("is built in");
@@ -466,7 +464,6 @@ describe("event hooks", () => {
         {
           info: { name: "Hooks", slug: "hooks", command: "hooks", emoji: "🪝", operatorName: "T", contactEmail: "" },
           scopes: [],
-          migrationsFolder: MIGRATIONS,
           ...minimalCommands,
           onChat: (_c, chat) => seen.push(`chat:${chat.username}`),
           onPresence: (_c, p) => seen.push(`${p.joined ? "in" : "out"}:${p.username}`),
@@ -519,7 +516,6 @@ describe("text settings", () => {
       {
         info: { name: "Text", slug: "text", command: "text", emoji: "📝", operatorName: "T", contactEmail: "" },
         scopes: [],
-        migrationsFolder: MIGRATIONS,
         settings: {
           greeting: { type: "text", label: "Greeting", default: "Hi {user}!", maxLength: 20, pattern: ".*\\{user\\}.*", patternHelp: "include {user}" },
         },

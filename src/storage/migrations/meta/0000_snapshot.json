@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "36af60c1-4465-463e-bf48-8f8ebee70987",
+  "id": "6f1df258-2334-478c-b105-097d687c23b1",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "blocked_users": {
@@ -77,6 +77,13 @@
         },
         "scope": {
           "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "streamer_name": {
+          "name": "streamer_name",
           "type": "text",
           "primaryKey": false,
           "notNull": false,

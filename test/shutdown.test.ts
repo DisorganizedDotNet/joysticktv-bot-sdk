@@ -4,13 +4,11 @@ import { expect, test } from "bun:test";
 import { createBot, type BotOptions } from "../src";
 import { minimalCommands, testBot } from "../src/testing/test-bot";
 
-const MIGRATIONS = new URL("./migrations", import.meta.url).pathname;
 const makeBot = (opts: BotOptions) =>
   createBot(
     {
       info: { name: "Stop", slug: "stop", command: "stop", emoji: "🛑", operatorName: "Test", contactEmail: "" },
       scopes: ["chat:read"],
-      migrationsFolder: MIGRATIONS,
       ...minimalCommands,
     },
     opts,

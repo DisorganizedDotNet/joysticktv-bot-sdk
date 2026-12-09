@@ -4,7 +4,6 @@ import { expect, test } from "bun:test";
 import { createBot, parseTip, type BotOptions, type Tip } from "../src";
 import { minimalCommands, testBot } from "../src/testing/test-bot";
 
-const MIGRATIONS = new URL("./migrations", import.meta.url).pathname;
 const tipped = (data: Record<string, unknown>, text = "Kat tipped 50 tokens") => ({ v: 2, type: "tipped", id: "t1", channel_id: "ch1", text, data });
 
 test("a tip-menu purchase: the item's title is the message", () => {
@@ -39,7 +38,6 @@ function makeTipper(withTestTips: boolean) {
       {
         info: { name: "Tipper", slug: "tipper", command: "tipper", emoji: "💸", operatorName: "Test", contactEmail: "" },
         scopes: ["chat:read", "chat:write"],
-        migrationsFolder: MIGRATIONS,
         ...minimalCommands,
         onTip: (_ctx, tip) => void real.push(tip),
         ...(withTestTips ? { onTestTip: (_ctx: unknown, tip: Tip) => void tests.push(tip) } : {}),

@@ -3,14 +3,12 @@ import { expect, test } from "bun:test";
 import { createBot, type BotOptions } from "../src";
 import { minimalCommands, testBot } from "../src/testing/test-bot";
 
-const MIGRATIONS = new URL("./migrations", import.meta.url).pathname;
 function makeWatcher(opts: BotOptions) {
   const heard: boolean[] = [];
   const bot = createBot(
     {
       info: { name: "Watcher", slug: "watcher", command: "watcher", emoji: "👀", operatorName: "Test", contactEmail: "" },
       scopes: ["chat:read", "chat:write", "stream:read"],
-      migrationsFolder: MIGRATIONS,
       ...minimalCommands,
       onLiveStatus: (_ctx, live) => void heard.push(live),
     },
