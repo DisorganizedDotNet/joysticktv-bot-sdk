@@ -124,8 +124,11 @@ export type BotDefinition<S extends SettingsSchema, V extends Verbs = Verbs> = {
   scopes: string[];
   /** The bot's own Drizzle tables (the SDK adds its own). */
   schema?: Record<string, unknown>;
-  /** Folder with this bot's drizzle-kit migrations. */
-  migrationsFolder: string;
+  /**
+   * Folder with the bot's own Drizzle migrations, for its own tables. Leave it out if the bot has none. The SDK's
+   * tables aren't part of it: the SDK migrates those itself.
+   */
+  migrationsFolder?: string;
   /** Folder with the bot's built static site (control page, overlay, landing page), served as it is. */
   webDist?: string;
   /**

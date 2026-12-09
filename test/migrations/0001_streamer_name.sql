@@ -1,1 +1,0 @@
-ALTER TABLE `channel_settings` ADD `streamer_name` text;

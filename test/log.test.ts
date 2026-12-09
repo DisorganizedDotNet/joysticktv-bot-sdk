@@ -7,7 +7,6 @@ import { createLogger, errorFields, fieldValue, formatLine, MAX_FRAMES, MAX_VALU
 import { Outbox } from "../src/runtime/outbox";
 import { testBot } from "../src/testing/test-bot";
 
-const MIGRATIONS = new URL("./migrations", import.meta.url).pathname;
 
 /** Parses one JSON line; values as strings (nested values as their JSON), so tests compare one way. */
 function parse(line: string): Record<string, string> {
@@ -86,7 +85,6 @@ function makeBot(opts: BotOptions) {
     {
       info: { name: "Echo", slug: "echo", command: "echo", emoji: "🔊", operatorName: "Test", contactEmail: "" },
       scopes: ["chat:read", "chat:write"],
-      migrationsFolder: MIGRATIONS,
       commands: defineCommands({ status: { what: "Status" }, say: { what: "Repeats", args: [text("words")], reply: "chat" }, boom: { what: "Throws", reply: "chat" } }, { overlay: false }),
       handlers: {
         status: () => {},

@@ -8,7 +8,6 @@ import { createOAuth, type OAuth } from "../src/joystick/oauth";
 import { createLogger, type LogLevel } from "../src/telemetry/log";
 import { testBot } from "../src/testing/test-bot";
 
-const MIGRATIONS = new URL("./migrations", import.meta.url).pathname;
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
 const jwt = (channel_id: string) => `x.${Buffer.from(JSON.stringify({ channel_id })).toString("base64url")}.y`;
 
@@ -19,7 +18,6 @@ function make(seen: Seen) {
       {
         info: { name: "Echo", slug: "echo", command: "echo", emoji: "🔊", operatorName: "Test", contactEmail: "" },
         scopes: ["chat:read", "chat:write"],
-        migrationsFolder: MIGRATIONS,
         commands: defineCommands({ status: { what: "Pong", reply: "chat" } }, { overlay: false }),
         handlers: { status: (ctx) => (seen.pings++, ctx.reply("pong")) },
         onChat: (_ctx, chat) => void seen.chats.push(`${chat.visibility}:${chat.text}`),

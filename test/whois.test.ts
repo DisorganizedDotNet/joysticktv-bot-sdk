@@ -4,14 +4,12 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { createBot, defineCommands, type BotOptions } from "../src";
 import { testBot } from "../src/testing/test-bot";
 
-const MIGRATIONS = new URL("./migrations", import.meta.url).pathname;
 
 const makeBot = (opts: BotOptions) =>
   createBot(
     {
       info: { name: "Who", slug: "who", command: "who", emoji: "🔎", operatorName: "Test", contactEmail: "" },
       scopes: ["chat:read", "chat:write"],
-      migrationsFolder: MIGRATIONS,
       commands: defineCommands({ status: { what: "Pong", reply: "chat" } }, { overlay: false }),
       handlers: { status: (ctx) => ctx.reply("pong") },
     },
