@@ -71,13 +71,27 @@ function checkCommands(def: BotDefinition<any, any>) {
   if (!!def.overlayUrl !== !!def.overlaySize) throw new Error(`${def.info.slug}: overlayUrl needs overlaySize (and only then)`);
 }
 
+/** Whether a URL's host is this machine or a name reserved for testing (`.localhost`, `.test`). */
+function isLocalUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1" || host.endsWith(".localhost") || host.endsWith(".test");
+  } catch {
+    return false;
+  }
+}
+
 export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs>(def: BotDefinition<S, V>, opts: BotOptions = {}) {
   checkCommands(def);
   const config = { ...loadConfig({ dbPath: `${def.info.slug}.sqlite` }), ...opts.config };
+  // The test routes let anyone who can reach the bot send it chat and tips as anybody, the streamer included. On a
+  // public address that hands out every channel's control link, so they are refused there.
+  if (config.enableTestRoutes && !isLocalUrl(config.publicUrl))
+    throw new Error(`${def.info.slug}: ENABLE_TEST_ROUTES is on but PUBLIC_URL (${config.publicUrl}) is not a local address. The test routes let anyone act as any streamer: turn them off, or use localhost or a .test name.`);
   const clock = opts.clock ?? systemClock;
   const log: Logger = createLogger(def.info.slug, {}, opts.logSink);
   const metrics = createMetrics(def.info.slug);
-  const onError = safeErrorHook(def.onError);
+  const onError = safeErrorHook(def.onError, log);
   const db = openDb(config.dbPath, def.schema ?? {}, def.migrationsFolder);
   const store = createStore(db, clock, tokenChannel);
   const fetchImpl: Fetch = opts.fetch ?? ((url, init) => fetch(url, init));
@@ -180,7 +194,12 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       // Through the REST API: Joystick refuses public bot messages that link to a domain it hasn't allowed, but delivers whispers.
       if (!store.channels.find(channelId)?.scope?.split(/\s+/).includes("chat:whisper:write")) return false;
       try {
-        await rt.joystickApi(channelId, "POST", "/chat/whispers", { username, text: chatSafe(text) });
+        const answer = await rt.joystickApi<{ sent?: unknown } | null>(channelId, "POST", "/chat/whispers", { username, text: chatSafe(text) });
+        // Joystick can accept the request and still not deliver the whisper. That is not "sent".
+        if (answer?.sent === false) {
+          log.warn("whisper.failed", "Joystick did not send the whisper", { channel: channelId, detail: "sent: false" });
+          return false;
+        }
         return true;
       } catch (e) {
         // Never log the text or the name: the text can hold a link or a secret.
@@ -338,7 +357,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       process.once("SIGINT", () => void bot.shutdown("SIGINT"));
       // Log-only: says how the process ended (a crash shows its exit code). It doesn't change how or when it exits.
       process.once("exit", (code) => log.info("bot.exit", "exiting", { code, uptime_s: Math.round((Date.now() - startedAt) / 1000) }));
-      app.listen(config.port);
+      app.listen({ port: config.port, maxRequestBodySize: config.maxRequestBodyBytes });
       log.info("bot.listening", `${def.info.emoji} ${def.info.name} on http://localhost:${config.port}`, { port: config.port, public: config.publicUrl });
     },
     stop() {

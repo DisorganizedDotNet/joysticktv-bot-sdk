@@ -21,6 +21,7 @@ if (!built.success) {
 }
 const types = Bun.spawnSync(["bunx", "tsc", "-p", "tsconfig.build.json"], { stdout: "inherit", stderr: "inherit" });
 if (types.exitCode !== 0) process.exit(types.exitCode ?? 1);
-// The SDK's migrations are read from disk next to the code that applies them.
-cpSync("src/storage/migrations", "dist/storage/migrations", { recursive: true });
+// The SDK's migrations are read from disk next to the code that applies them. The built code is bundled into the top
+// of dist/, so that is where it looks.
+cpSync("src/storage/migrations", "dist/migrations", { recursive: true });
 console.log(`built ${built.outputs.length} files`);

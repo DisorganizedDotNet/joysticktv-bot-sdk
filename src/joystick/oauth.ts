@@ -43,11 +43,13 @@ export class TokenError extends Error {
     readonly status: number,
     body: string,
   ) {
-    super(`Token request failed: ${status} ${body}`);
     let code: unknown = null;
     try {
       code = JSON.parse(body)?.error;
     } catch {}
+    const known = typeof code === "string" && /^[a-z_]{1,40}$/.test(code) ? code : null;
+    // Joystick's answer stays out of the message (it ends up in logs): only its status and OAuth error code.
+    super(`Token request failed: ${status}${known ? ` (${known})` : ""}`);
     this.code = typeof code === "string" ? code : null;
   }
   /**
@@ -108,7 +110,7 @@ export function createOAuth(config: OAuthConfig, scopes: string[], fetchImpl: Fe
       const res = await fetchImpl(`${API}/api/oauth/introspect`, { method: "POST", headers: clientHeaders, body: new URLSearchParams({ token }) });
       if (!res.ok) throw new TokenError(res.status, await res.text());
       const j: any = await res.json();
-      if (typeof j?.active !== "boolean") throw new TokenError(res.status, "introspection answered without `active`");
+      if (typeof j?.active !== "boolean") throw new Error("Joystick's token introspection answered without `active`");
       return j as TokenInfo;
     },
     /** Ends an install at Joystick: pass its refresh token and every token it has stops working. */

@@ -4,15 +4,46 @@ import { API, type Fetch } from "./oauth";
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
-/** A REST call Joystick answered with an error status (or that never got an answer: status 0). */
+/**
+ * The first part of a REST path: the endpoint family ("/tip-menus", "/chat"). The rest of a path can hold ids and
+ * usernames, so only this goes into messages, logs, spans and metrics.
+ */
+export const routeOf = (path: string) => `/${path.replace(/^\/api\/v1/, "").split(/[/?]/)[1] ?? ""}`;
+
+/** What Joystick said was wrong, as the names of its error fields only (their values can quote usernames). */
+function reasonOf(body: string): string {
+  try {
+    const j = JSON.parse(body);
+    if (j && typeof j.errors === "object" && j.errors) return ` (${Object.keys(j.errors).slice(0, 5).join(", ")})`;
+    if (typeof j?.error === "string" && /^[a-z_]{1,40}$/.test(j.error)) return ` (${j.error})`;
+  } catch {}
+  return "";
+}
+
+/**
+ * A REST call Joystick answered with an error status (or that never got an answer: status 0).
+ *
+ * `path` and `body` are there for code to read, but they are kept out of the message and are not enumerable, so they
+ * never reach a log line, a span or an error tracker by accident: a path can hold a username, and Joystick's answer
+ * can quote one.
+ */
 export class JoystickApiError extends Error {
+  declare readonly path: string;
+  declare readonly body: string;
+  /** The endpoint family, e.g. "/chat" (empty for a failure before any request was made). */
+  readonly route: string;
   constructor(
     readonly status: number,
-    readonly body: string,
+    body: string,
     readonly method: string,
-    readonly path: string,
+    path: string,
   ) {
-    super(`Joystick API ${method} ${path} failed: ${status || "no response"}${body ? ` ${body}` : ""}`);
+    const route = method === "TOKEN" ? "" : routeOf(path);
+    // With no response, `body` is this client's own description of what went wrong (a timeout, no install).
+    super(`Joystick API ${method}${route ? ` ${route}` : ""} failed: ${status ? `${status}${reasonOf(body)}` : body || "no response"}`);
+    this.route = route;
+    Object.defineProperty(this, "path", { value: path, enumerable: false });
+    Object.defineProperty(this, "body", { value: body, enumerable: false });
   }
 }
 
@@ -34,7 +65,7 @@ export function createJoystickApi(o: {
   return function joystickApi(channelId, method, path, body) {
     // The first part of the path names the endpoint family ("/tip-menus", "/chat"). The rest can hold ids and
     // usernames, so it is kept out of spans and metrics.
-    const route = `/${path.replace(/^\/api\/v1/, "").split(/[/?]/)[1] ?? ""}`;
+    const route = routeOf(path);
     const started = performance.now();
     const done = (status: number) => o.onCall?.({ method, route, status, seconds: (performance.now() - started) / 1000 });
     return withSpan(
