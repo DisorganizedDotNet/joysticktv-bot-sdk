@@ -1,6 +1,6 @@
 import { treaty } from "@elysiajs/eden";
 import type { BotConfig } from "../runtime/config";
-import type { Bot, BotOptions } from "../runtime/bot";
+import type { Bot, BotOptions } from "../create-bot";
 import type { MessageKind } from "../runtime/outbox";
 import { defineCommands } from "../runtime/commands";
 

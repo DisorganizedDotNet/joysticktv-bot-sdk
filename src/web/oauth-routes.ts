@@ -1,0 +1,36 @@
+// The two pages of an install: /install sends the streamer to Joystick's consent screen, /callback takes them back.
+import { Elysia, t } from "elysia";
+import type { OAuth } from "../joystick/oauth";
+import type { Install, Store } from "../storage/store";
+import type { Logger } from "../telemetry/log";
+
+export function oauthRoutes(o: { oauth: OAuth; store: Store; log: Logger; onInstalled(install: Install): void }) {
+  const { oauth, store, log } = o;
+  return new Elysia()
+    .get("/install", ({ redirect }) => redirect(oauth.authorizeUrl(crypto.randomUUID())))
+    .get(
+      "/callback",
+      async ({ query, redirect }) => {
+        if (query.error) return redirect(`/installed#error=${encodeURIComponent(query.error)}`);
+        if (!query.code) return redirect("/");
+        // `state` isn't checked: installs started from Joystick's own install button arrive with an empty or unknown
+        // state. That's safe here: a code is only useful with this bot's client secret, and redeeming someone else's code
+        // only installs the bot on *their* channel, revealing nothing to whoever sent the link.
+        try {
+          const tokens = await oauth.exchangeCode(query.code);
+          const install = store.installs.save(tokens);
+          if (install.channelId) store.channels.setScope(install.channelId, tokens.scope);
+          o.onInstalled(install);
+          log.info("install.added", "installed", { install: install.id, channel: install.channelId ?? "unknown" });
+          if (!install.channelId) return redirect("/installed");
+          const row = store.channels.get(install.channelId);
+          // The secret travels in the fragment, so it never reaches server logs.
+          return redirect(`/installed#c=${encodeURIComponent(install.channelId)}&k=${row.controlSecret}`);
+        } catch (e) {
+          log.error("install.failed", "install failed", {}, e);
+          return redirect("/installed#error=exchange");
+        }
+      },
+      { query: t.Object({ code: t.Optional(t.String()), state: t.Optional(t.String()), error: t.Optional(t.String()) }) },
+    );
+}
