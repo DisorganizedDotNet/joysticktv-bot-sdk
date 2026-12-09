@@ -1,5 +1,6 @@
 export { createJoystickApi, JoystickApiError, type HttpMethod, type JoystickApi } from "./joystick/http";
-export { TokenError, type Fetch, type OAuth, type TokenInfo } from "./joystick/client";
+export { createOAuth, TokenError, tokenChannel, tokenScope, type Fetch, type OAuth, type OAuthConfig, type TokenInfo, type Tokens } from "./joystick/oauth";
+export { Gateway, type GatewayInstall, type GatewayOptions } from "./joystick/gateway";
 export { joystickClient, type Identity, type Installation, type JoystickClient, type MilestoneInput, type Page, type Paginated, type Stream, type StreamUpdate, type TipGoalInput, type TipMenuInput, type TipMenuItemInput } from "./joystick/rest";
 export { createBot, type Bot, type BotOptions } from "./runtime/bot";
 export { loadConfig, num, type BotConfig } from "./runtime/config";

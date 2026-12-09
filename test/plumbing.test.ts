@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { openDb } from "../src/storage/db";
-import { TokenError } from "../src/joystick/client";
+import { TokenError, tokenChannel, tokenScope } from "../src/joystick/oauth";
 import { Outbox } from "../src/runtime/outbox";
-import { createStore, tokenChannel, tokenScope } from "../src/storage/store";
+import { createStore } from "../src/storage/store";
 
 const MIGRATIONS = new URL("./migrations", import.meta.url).pathname;
 
@@ -46,7 +46,7 @@ test("only invalid_grant counts as a revoked install; a bad client secret never 
 });
 
 test("installs: one per channel, newest tokens win", () => {
-  const store = createStore(openDb(":memory:", {}, MIGRATIONS), { now: () => 1 });
+  const store = createStore(openDb(":memory:", {}, MIGRATIONS), { now: () => 1 }, tokenChannel);
   const jwt = (channel_id: string, n: number) => `x.${Buffer.from(JSON.stringify({ channel_id, n })).toString("base64url")}.y`;
   expect(tokenChannel(jwt("chanA", 1))).toBe("chanA");
   expect(tokenChannel("not-a-jwt")).toBeNull();
@@ -60,7 +60,7 @@ test("installs: one per channel, newest tokens win", () => {
 });
 
 test("channel rows get a unique control secret on first use", () => {
-  const store = createStore(openDb(":memory:", {}, MIGRATIONS), { now: () => 1 });
+  const store = createStore(openDb(":memory:", {}, MIGRATIONS), { now: () => 1 }, tokenChannel);
   const a = store.channels.get("a");
   const b = store.channels.get("b");
   expect(a.controlSecret).toHaveLength(43);
@@ -90,7 +90,7 @@ test("outbox keeps at most 15 tip announcements waiting, but never drops whisper
 
 test("event ids older than a week are pruned on a schedule, not by chance", () => {
   let now = 1_000_000_000_000;
-  const store = createStore(openDb(":memory:", {}, MIGRATIONS), { now: () => now });
+  const store = createStore(openDb(":memory:", {}, MIGRATIONS), { now: () => now }, tokenChannel);
   expect(store.seen("old")).toBe(true);
   now += 8 * 86_400_000;
   store.pruneSeen();

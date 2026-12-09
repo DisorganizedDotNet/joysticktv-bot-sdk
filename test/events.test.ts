@@ -3,9 +3,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { createBot, defineCommands, eventData, joystickClient, parseChatEdit, parseStreamEvent, type BotOptions, type ChatEdit, type JoystickApi } from "../src";
 import { loadConfig } from "../src/runtime/config";
-import { createOAuth, Gateway, type OAuth } from "../src/joystick/client";
+import { Gateway, type GatewayInstall } from "../src/joystick/gateway";
+import { createOAuth, type OAuth } from "../src/joystick/oauth";
 import { createLogger, type LogLevel } from "../src/telemetry/log";
-import type { Install, Store } from "../src/storage/store";
 import { testBot } from "../src/testing/test-bot";
 
 const MIGRATIONS = new URL("./migrations", import.meta.url).pathname;
@@ -234,12 +234,11 @@ async function gateway() {
   const lines: { level: LogLevel; line: string }[] = [];
   const events: unknown[] = [];
   let errors = 0;
-  const install = { id: 1, channelId: "ch1", accessToken: "t", refreshToken: "r", expiresAt: Date.now() + 30 * 86_400_000 } as Install;
+  const install = { id: 1, channelId: "ch1", accessToken: "t", refreshToken: "r", expiresAt: Date.now() + 30 * 86_400_000 } as GatewayInstall;
   const gw = new Gateway({
     install,
     oauth: {} as OAuth,
-    store: {} as Store,
-    config: { ...loadConfig({ dbPath: ":memory:" }), sendIntervalMs: 10 },
+    saveTokens: () => {},
     tag: "test-bot",
     log: createLogger("test-bot", {}, (level, line) => lines.push({ level, line })),
     onEvent: (ev) => events.push(ev),

@@ -1,39 +1,23 @@
 import { and, desc, eq, isNotNull, lt, sql } from "drizzle-orm";
 import type { SdkDb } from "./db";
 import { blockedUsers, channelSettings, installs, seenEvents } from "./schema";
-import type { Clock } from "../runtime/safety/limits";
 
 export type Install = typeof installs.$inferSelect;
 export type Tokens = Pick<Install, "accessToken" | "refreshToken" | "expiresAt">;
+/** How time is read (tests pass a fake). */
+export type Clock = { now(): number };
 export type ChannelRow = typeof channelSettings.$inferSelect;
-
-/** Joystick access tokens are JWTs carrying the installing channel's id. */
-export function tokenChannel(accessToken: string): string | null {
-  try {
-    const payload = JSON.parse(Buffer.from(accessToken.split(".")[1] ?? "", "base64url").toString());
-    return typeof payload.channel_id === "string" ? payload.channel_id : null;
-  } catch {
-    return null;
-  }
-}
-
-/** The scopes granted to an install, from its access token (space-separated), or null. */
-export function tokenScope(accessToken: string): string | null {
-  try {
-    const payload = JSON.parse(Buffer.from(accessToken.split(".")[1] ?? "", "base64url").toString());
-    const s = payload.scope ?? payload.install_scope;
-    return Array.isArray(s) ? s.join(" ") : typeof s === "string" ? s : null;
-  } catch {
-    return null;
-  }
-}
 
 export const newSecret = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
 const userKey = (u: string) => u.trim().toLowerCase();
 
 const SEEN_KEEP_MS = 7 * 86_400_000;
 
-export function createStore(db: SdkDb, clock: Clock) {
+/**
+ * `channelOf` reads the channel an access token belongs to. The store doesn't know how tokens are made: whoever creates
+ * it says.
+ */
+export function createStore(db: SdkDb, clock: Clock, channelOf: (accessToken: string) => string | null = () => null) {
   /** Last streamer username saved per channel, so noteStreamer only touches the database when it changes. */
   const streamerSeen = new Map<string, string>();
   let lastPrune = 0;
@@ -42,7 +26,7 @@ export function createStore(db: SdkDb, clock: Clock) {
       all: () => db.select().from(installs).all(),
       /** Saves a new install, or refreshes the channel's existing one so a channel never has two. */
       save(t: Tokens): Install {
-        const channelId = tokenChannel(t.accessToken);
+        const channelId = channelOf(t.accessToken);
         const existing = channelId
           ? db.select().from(installs).where(eq(installs.channelId, channelId)).orderBy(desc(installs.id)).get()
           : undefined;
@@ -60,7 +44,7 @@ export function createStore(db: SdkDb, clock: Clock) {
       /** Fills channel_id on older rows and drops duplicate installs of a channel, keeping the newest. */
       tidy() {
         for (const r of store.installs.all().filter((r) => !r.channelId)) {
-          const ch = tokenChannel(r.accessToken);
+          const ch = channelOf(r.accessToken);
           if (ch) db.update(installs).set({ channelId: ch }).where(eq(installs.id, r.id)).run();
         }
         db.run(

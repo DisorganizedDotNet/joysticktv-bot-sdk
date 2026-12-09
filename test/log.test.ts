@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { createBot, defineCommands, text, type BotOptions } from "../src";
 import { loadConfig } from "../src/runtime/config";
-import { Gateway, STALE_MS, type OAuth } from "../src/joystick/client";
+import { Gateway, STALE_MS, type GatewayInstall } from "../src/joystick/gateway";
+import type { OAuth } from "../src/joystick/oauth";
 import { createLogger, errorFields, fieldValue, formatLine, MAX_FRAMES, MAX_VALUE, type LogLevel } from "../src/telemetry/log";
 import { Outbox } from "../src/runtime/outbox";
-import type { Install, Store } from "../src/storage/store";
 import { testBot } from "../src/testing/test-bot";
 
 const MIGRATIONS = new URL("./migrations", import.meta.url).pathname;
@@ -199,12 +199,11 @@ afterEach(() => {
 test("the gateway logs connects and disconnects with its install id, close code and time connected, never the token", async () => {
   globalThis.WebSocket = FakeSocket as any;
   const { lines, sink } = capture();
-  const install = { id: 42, channelId: "ch1", accessToken: "TOKEN-SHOULD-NOT-APPEAR", refreshToken: "r", expiresAt: Date.now() + 30 * 86_400_000 } as Install;
+  const install = { id: 42, channelId: "ch1", accessToken: "TOKEN-SHOULD-NOT-APPEAR", refreshToken: "r", expiresAt: Date.now() + 30 * 86_400_000 } as GatewayInstall;
   const gw = new Gateway({
     install,
     oauth: {} as OAuth,
-    store: {} as Store,
-    config: { ...loadConfig({ dbPath: ":memory:" }), sendIntervalMs: 10 },
+    saveTokens: () => {},
     tag: "test-bot",
     log: createLogger("test-bot", {}, sink),
     onEvent: () => {},
@@ -233,13 +232,12 @@ test("the gateway logs connects and disconnects with its install id, close code 
 test("a socket that goes quiet is dropped and replaced, even if it never closes (a half-open connection)", async () => {
   globalThis.WebSocket = FakeSocket as any;
   const { lines, sink } = capture();
-  const install = { id: 7, channelId: "ch1", accessToken: "t", refreshToken: "r", expiresAt: Date.now() + 30 * 86_400_000 } as Install;
+  const install = { id: 7, channelId: "ch1", accessToken: "t", refreshToken: "r", expiresAt: Date.now() + 30 * 86_400_000 } as GatewayInstall;
   const events: any[] = [];
   const gw = new Gateway({
     install,
     oauth: {} as OAuth,
-    store: {} as Store,
-    config: { ...loadConfig({ dbPath: ":memory:" }), sendIntervalMs: 10 },
+    saveTokens: () => {},
     tag: "test-bot",
     log: createLogger("test-bot", {}, sink),
     onEvent: (ev) => events.push(ev),
@@ -288,12 +286,11 @@ test("a socket that goes quiet is dropped and replaced, even if it never closes 
 
 test("a connection that never gets its welcome is retried too", async () => {
   globalThis.WebSocket = FakeSocket as any;
-  const install = { id: 8, channelId: "ch1", accessToken: "t", refreshToken: "r", expiresAt: Date.now() + 30 * 86_400_000 } as Install;
+  const install = { id: 8, channelId: "ch1", accessToken: "t", refreshToken: "r", expiresAt: Date.now() + 30 * 86_400_000 } as GatewayInstall;
   const gw = new Gateway({
     install,
     oauth: {} as OAuth,
-    store: {} as Store,
-    config: { ...loadConfig({ dbPath: ":memory:" }), sendIntervalMs: 10 },
+    saveTokens: () => {},
     tag: "test-bot",
     log: createLogger("test-bot", {}, () => {}),
     onEvent: () => {},
