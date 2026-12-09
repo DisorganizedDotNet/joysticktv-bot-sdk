@@ -10,6 +10,7 @@ import type { VerbSpec, Verbs } from "./runtime/commands";
 import { loadConfig, type BotConfig } from "./runtime/config";
 import { createInstalls } from "./runtime/installs";
 import { createLive } from "./runtime/live";
+import { MAX_WAIT_MS } from "./runtime/outbox";
 import { createPipeline, HELP_COOLDOWN } from "./runtime/pipeline";
 import { systemClock, type Clock } from "./runtime/safety/limits";
 import { chatSafe } from "./runtime/safety/safe-text";
@@ -135,6 +136,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     if (store.channels.find(channelId)) store.channels.resetSecret(channelId);
     // Tips that were still waiting for their handler go with the channel: the handler would run for a channel the
     // bot no longer has, and the rows name viewers.
+    store.outgoing.removeChannel(channelId); // chat still waiting to go out to it
     const dropped = store.pending.removeChannel(channelId);
     if (dropped) log.warn("pending.removed", "unhandled tips were removed with the channel", { channel: channelId, count: dropped });
     try {
@@ -169,19 +171,38 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     onNotInstalled: (channelId) => installs.confirmUninstalled(channelId),
   });
 
-  const deliver: Sender =
-    opts.sender ??
-    ((channelId, msg) => {
-      // Never log the text: it can carry viewer names, viewer text or a control secret.
-      if (!installs.send(channelId, msg)) log.warn("send.dropped_no_gateway", "no gateway for channel; dropped a message", { channel: channelId, kind: msg.kind });
-    });
+  /** Hands a message to the channel's queue. `recorded`: it is already in the database (see below). */
+  const queue = (channelId: string, msg: Parameters<Sender>[1], recorded?: { row?: number; at: number }) => {
+    if (installs.send(channelId, msg, recorded)) return;
+    // Never log the text: it can carry viewer names, viewer text or a control secret.
+    log.warn("send.dropped_no_gateway", "no gateway for channel; dropped a message", { channel: channelId, kind: msg.kind });
+    if (recorded?.row !== undefined) {
+      try {
+        store.outgoing.take(recorded.row);
+      } catch {}
+    }
+  };
+  const deliver: Sender = opts.sender ?? ((channelId, msg) => queue(channelId, msg));
   // Chat queued while `atomically` runs is held back until the database work has committed, and dropped if it didn't.
   // One list per nested call: an inner one that succeeds hands its messages to the outer, which may still fail.
+  //
+  // Each such message is written to the database inside that same transaction. So "the tip was counted" and "its
+  // thank-you is waiting to go out" are saved together or not at all: a bot that stops right after the commit still
+  // says it after the restart, and one that rolls back says nothing.
   const held: (() => void)[][] = [];
   const sender: Sender = (channelId, msg) => {
     const current = held.at(-1);
-    if (current) current.push(() => deliver(channelId, msg));
-    else deliver(channelId, msg);
+    if (!current) return deliver(channelId, msg);
+    if (opts.sender) return void current.push(() => deliver(channelId, msg));
+    const at = Date.now();
+    let row: number | undefined;
+    try {
+      row = store.outgoing.add(channelId, msg, at);
+    } catch (e) {
+      // Not recorded: it is still said after the commit, but only from memory.
+      log.warn("outbox.journal_failed", "outgoing chat couldn't be recorded: it waits in memory only", { channel: channelId }, e);
+    }
+    current.push(() => queue(channelId, msg, { row, at }));
   };
   /**
    * Runs `fn` in one database transaction, holding back the chat it queues. If it throws, nothing it wrote is kept and
@@ -379,6 +400,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
         try {
           store.pruneSeen();
           // Tips that were given up on name a viewer: they are kept a month for whoever runs the bot, then removed.
+          store.outgoing.prune(MAX_WAIT_MS); // too stale to say: the text can name viewers, so it isn't kept
           const old = store.pending.prune(30 * 86_400_000, pipeline.unhandledNote);
           if (old) log.warn("pending.pruned", "tips that arrived more than 30 days ago and were never handled were removed", { count: old });
         } catch (e) {

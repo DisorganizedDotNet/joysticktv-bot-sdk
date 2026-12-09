@@ -36,6 +36,24 @@ export const pendingEvents = sqliteTable("pending_events", {
   lastError: text("last_error"),
 });
 
+/**
+ * Chat messages and whispers waiting to go out. A row is written when a message is queued and deleted the moment it
+ * is sent (or dropped), so a restart doesn't lose what was waiting. The text can name viewers and a whisper can carry
+ * a control link: rows live for two minutes at most.
+ */
+export const outgoingMessages = sqliteTable("outgoing_messages", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  channelId: text("channel_id").notNull(),
+  /** "tip", "command" or "whisper": decides its place in the queue. */
+  kind: text("kind").notNull(),
+  /** A whisper's recipient. */
+  recipient: text("recipient"),
+  text: text("text").notNull(),
+  important: integer("important", { mode: "boolean" }).notNull().default(false),
+  /** When it was queued (ms). */
+  at: integer("at").notNull(),
+});
+
 /** Per-channel controls: the secret control-page link, pause, granted scopes and settings values. */
 export const channelSettings = sqliteTable("channel_settings", {
   channelId: text("channel_id").primaryKey(),
