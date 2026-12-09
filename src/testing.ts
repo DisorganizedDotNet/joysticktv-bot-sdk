@@ -1,0 +1,129 @@
+import { treaty } from "@elysiajs/eden";
+import type { KitConfig } from "./config";
+import type { Bot, KitOptions } from "./create-bot";
+import type { MessageKind } from "./outbox";
+import { defineCommands } from "./commands";
+
+/** For test bots that don't care about commands: just a bare `!<word>` that does nothing. */
+export const minimalCommands = {
+  commands: defineCommands({ status: { what: "Status" } }, { overlay: false }),
+  handlers: { status: () => {} },
+};
+
+export type SentMessage = { channelId: string; kind: MessageKind; text: string; to?: string };
+
+/**
+ * Builds a bot with an in-memory database, a fake clock and captured chat output, and gives helpers to feed it
+ * Joystick events. `make` is the bot's factory, e.g. `(opts) => makeHypeTrain(opts)`.
+ */
+export function testBot<B extends Bot>(make: (opts: KitOptions) => B, opts: { config?: Partial<KitConfig> } = {}) {
+  let now = 1_800_000_000_000;
+  const clock = { now: () => now };
+  const sent: SentMessage[] = [];
+  /** Set to an HTTP status to make Joystick's whisper endpoint fail (e.g. 422). */
+  const whisperFail = { status: 0 };
+  // Joystick's REST API, faked: whispers are recorded like chat output; nothing in a test reaches the network.
+  const fakeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = new URL(String(url));
+    if (u.pathname.endsWith("/chat/whispers") && init?.method === "POST") {
+      if (whisperFail.status) return new Response(JSON.stringify({ errors: { chat: ["refused"] } }), { status: whisperFail.status });
+      const body = JSON.parse(String(init.body)) as { username: string; text: string };
+      sent.push({ channelId: "(rest)", kind: "whisper", text: body.text, to: body.username });
+      return new Response(JSON.stringify({ sent: true, username: body.username }), { status: 201 });
+    }
+    return new Response("not faked in tests", { status: 404 });
+  }) as unknown as NonNullable<KitOptions["fetch"]>;
+  const bot = make({
+    clock,
+    fetch: fakeFetch,
+    sender: (channelId, m) => {
+      // Joystick silently drops public bot messages that link to a domain it hasn't allowed (ours included), so a bot
+      // must never post one: links go out with rt.whisper. Any test that makes a bot do it fails here.
+      if (m.kind !== "whisper" && /https?:\/\/|\b[\w-]+\.[\w-]+\.(?:net|com|tv)\b/i.test(m.text))
+        throw new Error(`public bot message with a link (Joystick drops these): ${m.text.replace(/k=[^\s&]+/, "k=…")}`);
+      sent.push({ channelId, ...m });
+    },
+    config: { dbPath: ":memory:", publicUrl: "https://bot.test", logRawTips: false, ...opts.config },
+  });
+  const CHANNEL = "ch1";
+
+  return {
+    bot,
+    sent,
+    whisperFail,
+    clock,
+    CHANNEL,
+    /**
+     * What Joystick says about the channel being live, as its stream status would (null: unknown, the default). Stream
+     * start and end events set it too. The chat room stays open while a channel is offline.
+     */
+    live(value: boolean | null, channel = CHANNEL) {
+      bot.setLive(channel, value);
+    },
+    /** Moves the fake clock forward. */
+    advance(seconds: number) {
+      now += seconds * 1000;
+    },
+    /** A tip in Joystick's real shape (2026-12-08): `who`, `how_much`, `tip_menu_item`, `is_test`. `test` makes it a dashboard test tip. */
+    tip(username: string, amount: number, o: { channel?: string; id?: string; message?: string; test?: boolean } = {}) {
+      bot.handleEvent({
+        v: 2,
+        type: "tipped",
+        id: o.id ?? crypto.randomUUID(),
+        channel_id: o.channel ?? CHANNEL,
+        text: `${username} tipped ${amount} tokens`,
+        data: { who: username, how_much: amount, tip_menu_item: o.message ?? null, is_test: o.test ?? false },
+      });
+    },
+    chat(username: string, text: string, o: { channel?: string; badges?: string[]; streamer?: string } = {}) {
+      bot.handleEvent({
+        v: 2,
+        type: "new_message",
+        id: crypto.randomUUID(),
+        channel_id: o.channel ?? CHANNEL,
+        // Badges as Joystick's v2 events send them: an object of flags.
+        data: {
+          author: { username, badges: Object.fromEntries(["bot", "new", "streamer", "staff", "mod", "subscriber", "host", ...(o.badges ?? [])].map((b) => [b, (o.badges ?? []).includes(b)])) },
+          streamer: { username: o.streamer ?? "Host" },
+          text,
+        },
+      });
+    },
+    presence(username: string, joined = true, o: { channel?: string } = {}) {
+      bot.handleEvent({ v: 2, type: joined ? "enter_stream" : "leave_stream", id: crypto.randomUUID(), channel_id: o.channel ?? CHANNEL, data: { username } });
+    },
+    /** A stream event such as "followed", "started", "stream_ending" or "ended" (Joystick's names). */
+    streamEvent(type: string, data: Record<string, unknown> = {}, o: { channel?: string; id?: string; text?: string } = {}) {
+      bot.handleEvent({ v: 2, type, id: o.id ?? crypto.randomUUID(), channel_id: o.channel ?? CHANNEL, text: o.text, data });
+    },
+    /**
+     * Joystick's stream-status check answers `live` (what a running bot asks every minute). After `bot.setLive(ch, null)`
+     * this is the first answer after a restart. Bots hear it through onLiveStatus only when it changes what was known.
+     */
+    joystickSays(live: boolean, o: { channel?: string } = {}) {
+      bot.applyLiveStatus(o.channel ?? CHANNEL, live);
+    },
+    /** Texts sent since the last take(), then clears them. */
+    take(): string[] {
+      return sent.splice(0).map((m) => m.text);
+    },
+    secret: (channelId = CHANNEL) => bot.rt.store.channels.get(channelId).controlSecret,
+    /** Records an install for the channel (as after the OAuth callback), without starting a gateway. */
+    install(channelId = CHANNEL) {
+      const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
+      const token = `${b64({ alg: "none" })}.${b64({ channel_id: channelId })}.x`;
+      bot.rt.store.installs.save({ accessToken: token, refreshToken: "test", expiresAt: now + 30 * 86_400_000 });
+    },
+    /**
+     * Installs the channel with the "Send whispers" permission, so whispered replies really go out as whispers
+     * (they arrive after a tick: `await t.flush()`). Without it, whispered replies fall back to chat right away.
+     */
+    allowWhispers(channelId = CHANNEL) {
+      this.install(channelId);
+      bot.rt.store.channels.setScope(channelId, "chat:read chat:write chat:whisper:write");
+    },
+    /** Lets pending whispers (Joystick API calls) finish. */
+    flush: () => Bun.sleep(5),
+    api: treaty(bot.app),
+  };
+}
