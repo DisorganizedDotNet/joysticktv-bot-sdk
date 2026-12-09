@@ -5,6 +5,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb, SDK_MIGRATIONS_TABLE } from "../../src/storage/db";
+import journal from "../../src/storage/migrations/meta/_journal.json";
+
+/** How many migrations the SDK ships. */
+const SDK_MIGRATIONS = journal.entries.length;
 
 const dir = mkdtempSync(join(tmpdir(), "sdk-migrations-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -25,7 +29,7 @@ test("a new database gets the SDK's tables, and a bot with no tables of its own 
   const db = openDb(":memory:", {}).$client;
   expect(tables(db)).toEqual(expect.arrayContaining(["blocked_users", "channel_settings", "installs", "seen_events", SDK_MIGRATIONS_TABLE]));
   expect(tables(db)).not.toContain("__drizzle_migrations");
-  expect(count(db, SDK_MIGRATIONS_TABLE)).toBe(1);
+  expect(count(db, SDK_MIGRATIONS_TABLE)).toBe(SDK_MIGRATIONS);
 });
 
 test("the bot's migrations run after the SDK's and are tracked separately; opening again changes nothing", () => {
@@ -34,7 +38,7 @@ test("the bot's migrations run after the SDK's and are tracked separately; openi
   openDb(path, {}, folder).$client.close();
   const db = openDb(path, {}, folder).$client;
   expect(tables(db)).toEqual(expect.arrayContaining(["scores", "installs", SDK_MIGRATIONS_TABLE, "__drizzle_migrations"]));
-  expect(count(db, SDK_MIGRATIONS_TABLE)).toBe(1);
+  expect(count(db, SDK_MIGRATIONS_TABLE)).toBe(SDK_MIGRATIONS);
   expect(count(db, "__drizzle_migrations")).toBe(1);
   db.close();
 });
@@ -65,7 +69,8 @@ test("a database whose SDK tables were made by a bot's own migrations is adopted
 
   const db = openDb(path, {}).$client;
   expect(count(db, "installs")).toBe(1);
-  expect(count(db, SDK_MIGRATIONS_TABLE)).toBe(1);
+  expect(count(db, SDK_MIGRATIONS_TABLE)).toBe(SDK_MIGRATIONS);
+  expect(tables(db)).toContain("pending_events"); // and migrations after the first still apply to an adopted database
   db.close();
 });
 

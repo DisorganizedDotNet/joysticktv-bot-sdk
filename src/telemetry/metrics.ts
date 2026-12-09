@@ -22,6 +22,9 @@ export function createMetrics(bot: string) {
 
   const eventsReceived = meter.createCounter("joystick.events.received", { description: "Events received from Joystick, by type" });
   const eventsDuplicate = meter.createCounter("joystick.events.duplicate", { description: "Events dropped because their id was already handled" });
+  const eventsUnreadable = meter.createCounter("joystick.events.unreadable", { description: "Events of a known type whose contents couldn't be read" });
+  const eventsRetried = meter.createCounter("bot.events.retried", { description: "Events handed to their handler again after it failed" });
+  const eventsAbandoned = meter.createCounter("bot.events.abandoned", { description: "Events given up on after their handler failed every attempt" });
   const handlerDuration = meter.createHistogram("bot.handler.duration", { unit: "s", description: "Time a bot handler took, by handler" });
   const handlerErrors = meter.createCounter("bot.handler.errors", { description: "Handlers that threw, by handler" });
   const commands = meter.createCounter("bot.commands", { description: "Commands viewers typed, by verb and what became of them" });
@@ -40,6 +43,9 @@ export function createMetrics(bot: string) {
   return {
     event: (type: string) => eventsReceived.add(1, with_({ type: typeOf(type) })),
     duplicate: (type: string) => eventsDuplicate.add(1, with_({ type: typeOf(type) })),
+    unreadable: (type: string) => eventsUnreadable.add(1, with_({ type: typeOf(type) })),
+    retried: (type: string) => eventsRetried.add(1, with_({ type: typeOf(type) })),
+    abandoned: (type: string) => eventsAbandoned.add(1, with_({ type: typeOf(type) })),
     handler: (handler: string, seconds: number) => handlerDuration.record(seconds, with_({ handler })),
     handlerError: (handler: string) => handlerErrors.add(1, with_({ handler })),
     command: (verb: string, outcome: CommandOutcome) => commands.add(1, with_({ verb, outcome })),
