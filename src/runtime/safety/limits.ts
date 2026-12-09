@@ -32,24 +32,44 @@ export const MAX_KEYS = 100_000;
 /** Fixed-window counter: at most `max` uses per key per window. */
 export class WindowLimiter {
   private windows = new Map<string, { start: number; count: number }>();
+  private overflow = new Map<string, { start: number; count: number }>();
   private swept = 0;
   constructor(
     private windowMs: number,
     private clock: Clock = systemClock,
   ) {}
 
-  allow(key: string, max: number): boolean {
+  /**
+   * `coarse` is a wider key the caller also belongs to (a visitor's network, say). It is only used when the table is
+   * full of live windows: a key that isn't in the table yet is then counted under its coarse key, so a flood of new
+   * keys from a few networks uses up those networks' budgets and not everyone else's.
+   */
+  allow(key: string, max: number, coarse?: string): boolean {
     const now = this.clock.now();
     let w = this.windows.get(key);
     if (!w || now - w.start >= this.windowMs) {
       if (this.windows.size >= 20_000) {
-        // Swept at most once a second (sweeping on every new key would cost the whole table each time). If the table
-        // is still full of windows that haven't ended, this is a flood of new keys: they wait for the next window.
+        // Swept at most once a second (sweeping on every new key would cost the whole table each time).
         if (now - this.swept >= 1000) {
           this.swept = now;
           for (const [k, v] of this.windows) if (now - v.start >= this.windowMs) this.windows.delete(k);
         }
-        if (this.windows.size >= MAX_KEYS) return false;
+        if (this.windows.size >= MAX_KEYS) {
+          if (coarse === undefined || coarse === key) return false;
+          // The coarse keys get their own, smaller table, so they can't be crowded out the same way.
+          let c = this.overflow.get(coarse);
+          if (!c || now - c.start >= this.windowMs) {
+            if (this.overflow.size >= MAX_KEYS / 10) {
+              for (const [k, v] of this.overflow) if (now - v.start >= this.windowMs) this.overflow.delete(k);
+              if (this.overflow.size >= MAX_KEYS / 10) return false;
+            }
+            c = { start: now, count: 0 };
+            this.overflow.set(coarse, c);
+          }
+          if (c.count >= max) return false;
+          c.count++;
+          return true;
+        }
       }
       w = { start: now, count: 0 };
       this.windows.set(key, w);
@@ -63,6 +83,7 @@ export class WindowLimiter {
   prune() {
     const now = this.clock.now();
     for (const [k, v] of this.windows) if (now - v.start >= this.windowMs) this.windows.delete(k);
+    for (const [k, v] of this.overflow) if (now - v.start >= this.windowMs) this.overflow.delete(k);
   }
 
   /** Keys currently remembered (for tests). */

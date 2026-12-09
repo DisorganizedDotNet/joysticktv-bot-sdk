@@ -78,3 +78,15 @@ test("an answer asked for before a start or end event arrived doesn't overrule t
   expect(t.bot.rt.liveNow(t.CHANNEL)).toBe(false);
   expect(t.bot.heard).toEqual([]);
 });
+
+test("a check that fails doesn't wipe a start or end event that arrived while it was being asked", async () => {
+  let fail!: (r: Response) => void;
+  const t = testBot((o) => makeWatcher({ ...o, fetch: () => new Promise<Response>((r) => (fail = r)), logSink: () => {} }));
+  t.bot.rt.store.installs.save({ accessToken: jwt(t.CHANNEL), refreshToken: "r", expiresAt: Date.now() + 30 * 86_400_000 });
+  const asking = t.bot.checkLive(t.CHANNEL);
+  await Bun.sleep(5);
+  t.streamEvent("started", { who: "s" }); // known, and newer than the question
+  fail(new Response("gateway timeout", { status: 504 }));
+  await asking;
+  expect(t.bot.rt.liveNow(t.CHANNEL)).toBe(true);
+});

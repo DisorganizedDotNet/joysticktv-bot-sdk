@@ -30,10 +30,23 @@ older than the SDK's first migration, the bot refuses to start and names the mis
 
 A tip is written to `pending_events` before your `onTip` runs and removed when it has finished.
 
-- **If `onTip` doesn't return a promise**, it runs in one database transaction, and the chat it queues is held back
-  until that commits. If it throws, nothing it wrote is kept and nothing it said goes out, so it is safe to run again.
-  Your own `db.transaction` nests inside it.
+- **If `onTip` doesn't return a promise**, it runs in one database transaction, and the chat it queues with `say` or
+  `reply` is held back until that commits. If it throws, nothing it wrote is kept and nothing it said goes out, so it
+  is safe to run again. Your own `db.transaction` nests inside it.
+- **Write through `bot.db`.** The transaction holds the database's write lock while your handler runs. A write through
+  another connection to the same file fails ("database is locked"), and so does a handler that issues its own raw
+  `BEGIN`.
 - **If `onTip` is async**, it can't be made atomic. Write it so that running it twice for one tip does no harm.
-- **A tip whose handler fails** is tried again after 2 seconds, 10 seconds, 1 minute, 5 minutes and 15 minutes. After
-  that the SDK logs `tip.abandoned` with the event id and amount, calls `onError`, and leaves the row in the table.
-- **A tip taken in just before the process stopped** is handled when it starts again.
+- **What a second run can't undo:** anything outside the bot's database and its chat queue, such as a whisper already
+  sent or a value changed only in memory. `tip.attempt` is 1 on the first run and higher on a later one, so a handler
+  can skip what must not be repeated. `tip.receivedAt` says when the tip arrived.
+- **A tip whose handler fails** is run again after 2 seconds, 10 seconds, 1 minute, 5 minutes and 15 minutes. After
+  that the SDK logs `tip.abandoned` with the event id and amount, calls `onError`, and keeps the row for 30 days.
+  `tipRetries: 0` on the bot definition is for a handler that must never run twice for one tip.
+- **A handler that never finishes** holds its tip for two minutes, then the tip is started again; every start counts
+  towards the limit.
+- **Several copies of a bot on one database** (during an overlapping restart, or by mistake) each take different tips:
+  a tip is run by one of them at a time.
+- **A tip taken in just before the process stopped** is run when it starts again. If the database can't store a tip
+  when it arrives, the tip is held in memory, logged with its id and amount (`tip.intake_failed`), and stored a second
+  later; that one case does not survive a restart.

@@ -20,8 +20,9 @@ export function safeErrorHook(hook: ErrorHook | undefined, log?: Logger): ErrorH
   return (err, context) => {
     if (!hook) return;
     try {
-      const result = hook(err, context);
-      if (result instanceof Promise) result.catch(report);
+      const result: unknown = hook(err, context);
+      // Anything with a `then`, not only a native Promise: a rejection nobody handles ends the process.
+      if (result && typeof (result as PromiseLike<unknown>).then === "function") Promise.resolve(result).catch(report);
     } catch (e) {
       report(e);
     }

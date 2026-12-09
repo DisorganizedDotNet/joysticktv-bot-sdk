@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { chmodSync } from "node:fs";
+import { chmodSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { getTableColumns, getTableName, type Table } from "drizzle-orm";
 import { drizzle, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
@@ -20,10 +20,13 @@ export const SDK_MIGRATIONS_TABLE = "__sdk_migrations";
  * any. The two are tracked separately, so upgrading the SDK never means regenerating a bot's migrations.
  */
 export function openDb<S extends Record<string, unknown>>(path: string, schema: S, migrationsFolder?: string) {
+  const isFile = path !== ":memory:" && path !== "" && !path.startsWith("file:");
+  const existed = isFile && existsSync(path);
   const sqlite = new Database(path, { create: true });
-  // The file holds every streamer's tokens: readable by the bot's own user only. Set before the first write, so the
-  // write-ahead log SQLite creates next to it gets the same permissions.
-  if (path !== ":memory:" && path !== "") {
+  // The file holds every streamer's tokens. One this call creates is made readable by the bot's own user only, before
+  // the first write, so the write-ahead log SQLite creates next to it gets the same permissions. One that was already
+  // there keeps the permissions it was given (a backup job may be reading it through its group).
+  if (isFile && !existed) {
     try {
       chmodSync(path, 0o600);
     } catch {

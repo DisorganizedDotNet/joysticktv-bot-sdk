@@ -30,7 +30,7 @@ export function createLive(o: LiveOptions) {
   const checking = new Set<string>();
 
   /** A stream-status answer from Joystick (or a test), asked for at `askedAt`. */
-  function apply(channelId: string, now: boolean, askedAt = Date.now()) {
+  function apply(channelId: string, now: boolean, askedAt = performance.now()) {
     // A start or end event that arrived after the question was asked is newer than this answer.
     if ((eventAt.get(channelId) ?? 0) > askedAt) return;
     const changed = heard.get(channelId) !== now;
@@ -44,17 +44,21 @@ export function createLive(o: LiveOptions) {
   async function check(channelId: string) {
     if (checking.has(channelId)) return;
     checking.add(channelId);
-    const askedAt = Date.now();
+    // Measured on a clock that only goes forward: the wall clock can be set back, and an event must never look newer
+    // than every answer after it.
+    const askedAt = performance.now();
+    const eventSince = () => (eventAt.get(channelId) ?? 0) > askedAt;
     try {
       const r = await o.ask(channelId);
       if (typeof r?.live === "boolean") apply(channelId, r.live, askedAt);
       else {
-        live.delete(channelId);
+        if (!eventSince()) live.delete(channelId);
         log.warn("live.check_failed", "stream status answer had no `live`", { channel: channelId });
       }
     } catch (e) {
-      // Unknown, not guessed: bots fall back to their own judgment until Joystick answers again.
-      live.delete(channelId);
+      // Unknown, not guessed: bots fall back to their own judgment until Joystick answers again. Unless a start or end
+      // event arrived while this was being asked: that is known, and newer.
+      if (!eventSince()) live.delete(channelId);
       log.warn("live.check_failed", "stream status check failed", { channel: channelId, detail: e instanceof Error ? e.message.slice(0, 200) : "error" });
       try {
         if (e instanceof JoystickApiError && /not been installed/i.test(e.body)) await o.onNotInstalled(channelId);
@@ -83,7 +87,7 @@ export function createLive(o: LiveOptions) {
       }
       live.set(channelId, value);
       heard.set(channelId, value);
-      eventAt.set(channelId, Date.now());
+      eventAt.set(channelId, performance.now());
     },
     forget(channelId: string) {
       live.delete(channelId);

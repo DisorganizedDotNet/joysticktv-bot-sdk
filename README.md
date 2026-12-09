@@ -60,16 +60,21 @@ The bot reads its settings from the environment:
 | `PUBLIC_URL` | Where the bot is reachable. Set the application's redirect URL to `<PUBLIC_URL>/callback` |
 | `PORT` | Port to listen on (default 3000) |
 | `DB_PATH` | The SQLite file (default `<slug>.sqlite`) |
-| `MAX_REQUEST_BODY_BYTES` | Largest request body the web server reads (default 65536) |
+| `MAX_REQUEST_BODY_BYTES` | Largest request body the web server reads, for every route including your own (default 65536) |
 | `SEND_INTERVAL_MS`, `SEND_QUEUE_MAX` | Pacing of outgoing chat per channel (default one message per 2000 ms, 5 command replies waiting) |
 | `API_REQUESTS_PER_MINUTE` | Web requests allowed per visitor (default 240) |
-| `ENABLE_TEST_ROUTES` | `true` adds routes that fake tips and chat. Refused unless `PUBLIC_URL` is a local address |
+| `ENABLE_TEST_ROUTES` | `true` adds routes that fake tips and chat. The server then answers this machine only, and it is refused unless `PUBLIC_URL` is a local address |
 
 The bot keeps its data in one SQLite file. The SDK creates and updates its own tables there; a bot's own tables are
 optional ([docs/migrations.md](docs/migrations.md)).
 
 If the bot runs behind a proxy or CDN, set `clientIp` on the bot definition so the per-visitor rate limit counts
 visitors and not the proxy.
+
+## Installing
+
+Not published yet. When it is, the SDK expects these alongside it (Bun installs them for you; with automatic peer
+installs off, add them yourself): `drizzle-orm`, `elysia`, `@opentelemetry/api` and `@openfeature/server-sdk`.
 
 ## Seeing what it does
 
