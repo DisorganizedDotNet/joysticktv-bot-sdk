@@ -37,9 +37,7 @@ const chat = (channel: string, user: string, text: string, id: string, badges: o
 
 beforeAll(() => {
   joystick.takeOverSockets();
-  const free = Bun.serve({ port: 0, fetch: () => new Response("") });
-  const port = free.port;
-  free.stop(true);
+  const port = joystick.freePort();
   me = `http://127.0.0.1:${port}`;
   bot = createBot(
     {
