@@ -29,6 +29,10 @@ export type GatewayOptions = {
   onError?: () => void;
   /** The subscription was confirmed: actions can be sent now. */
   onConnected?: () => void;
+  /** The socket closed with this code (4000 is this client's own reconnect after a token refresh). */
+  onDisconnected?: (code: number) => void;
+  /** A token refresh finished: "ok", "revoked" (Joystick refused the grant) or "failed" (anything else). */
+  onRefresh?: (result: "ok" | "revoked" | "failed") => void;
 };
 
 export class Gateway {
@@ -85,10 +89,12 @@ export class Gateway {
     // A gateway stopped meanwhile (e.g. replaced by a reinstall) must not revoke or touch the new install.
     if (this.stopped) return true;
     if (e instanceof TokenError && e.isRevoked) {
+      this.o.onRefresh?.("revoked");
       this.stop();
       this.o.onRevoked();
       return true;
     }
+    this.o.onRefresh?.("failed");
     this.log.error("gateway.token_refresh_failed", "token refresh failed", {}, e);
     return false;
   }
@@ -120,6 +126,7 @@ export class Gateway {
     const scope = t.scope ?? tokenScope(t.accessToken);
     if (scope) this.o.onScope?.(scope);
     this.log.info("gateway.token_refreshed", "token refreshed");
+    this.o.onRefresh?.("ok");
     // Reconnect so the socket uses the new token.
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.close(4000, "token refreshed");
   }
@@ -184,6 +191,7 @@ export class Gateway {
         this.connectedAt = 0;
       }
       if (this.stopped) return;
+      this.o.onDisconnected?.(e.code);
       if (e.code === 4401) {
         this.log.warn("gateway.unauthorized", "unauthorized, refreshing token", { code: e.code });
         try {

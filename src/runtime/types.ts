@@ -3,6 +3,8 @@ import type { JoystickApi } from "../joystick/http";
 import type { BotConfig } from "./config";
 import type { ArgsOf, CommandRow, CommandSpec, Verbs } from "./commands";
 import type { Chat, ChatEdit, Presence, Roles, StreamEvent, Tip } from "../joystick/events";
+import type { ErrorHook } from "../telemetry/errors";
+import type { Flags } from "../telemetry/flags";
 import type { Logger } from "../telemetry/log";
 import type { MessageKind } from "./outbox";
 import type { JoystickClient } from "../joystick/rest";
@@ -109,6 +111,11 @@ export type Runtime<S extends SettingsSchema> = {
    * Shapes, counts and ids only: never a username, chat or tip text, token or control secret.
    */
   log: Logger;
+  /**
+   * Feature flags, asked per channel: `await rt.flags.boolean("new-scoring", false, { channelId })`. Every flag is its
+   * default until the application sets an OpenFeature provider.
+   */
+  flags: Flags;
 };
 
 /** An overlay's Browser Source size in OBS, in pixels. */
@@ -192,6 +199,12 @@ export type BotDefinition<S extends SettingsSchema, V extends Verbs = Verbs> = {
   onStreamEvent?(ctx: ChannelCtx<S>, ev: StreamEvent): void;
   /** Runs once a second. */
   onTick?(): void;
+  /**
+   * Every error the SDK catches: a handler or command that threw, a failed tick, a failed request. It has already been
+   * logged and recorded on its trace; this is for sending it to whatever tracks your errors. `context.where` is a
+   * handler or command name. Never called with a viewer's name or text, unless the error's own message carries one.
+   */
+  onError?: ErrorHook;
   /**
    * The bot was removed from the channel (Joystick's `uninstalled` event, a revoked token, or `rt.uninstall`): the
    * install's tokens are already deleted. Forget or hide the channel's data.

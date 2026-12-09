@@ -7,7 +7,10 @@ import { WindowLimiter, type Clock } from "../runtime/safety/limits";
 import type { SettingsSchema } from "../runtime/settings";
 import type { BotDefinition, Runtime } from "../runtime/types";
 import type { Install, Store } from "../storage/store";
+import type { ErrorHook } from "../telemetry/errors";
 import type { Logger } from "../telemetry/log";
+import type { Metrics } from "../telemetry/metrics";
+import { SpanKind, withSpan } from "../telemetry/tracing";
 import { CONTROL_HEADER, CONTROL_PATH, controlRoutes } from "./control";
 import { oauthRoutes } from "./oauth-routes";
 import { staticSite } from "./static";
@@ -18,6 +21,8 @@ export type ServerOptions<S extends SettingsSchema> = {
   config: BotConfig;
   clock: Clock;
   log: Logger;
+  metrics: Metrics;
+  onError: ErrorHook;
   store: Store;
   oauth: OAuth;
   /** Every setting the control page shows, and the heading each belongs under. */
@@ -43,7 +48,33 @@ export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
   const clientIp = (request: Request, server: { requestIP(r: Request): { address: string } | null } | null) =>
     visitorOf(request.headers, server?.requestIP(request)?.address);
 
+  // The first part of a path that is safe to name. Anything else, such as an old control link with its secret in the
+  // path, is "other": a request's path never goes into a span or a metric.
+  const GROUPS = new Set(["health", "install", "callback", "installed", "api", "control", "overlay", "_astro"]);
+  const groupOf = (request: Request) => {
+    const first = new URL(request.url).pathname.split("/")[1] ?? "";
+    return first === "" ? "home" : GROUPS.has(first) ? first : "other";
+  };
+  /** Runs one request inside a span, so everything the bot does for it joins that trace, and times it. */
+  const traced = (request: Request, handle: () => unknown) => {
+    const started = performance.now();
+    const group = groupOf(request);
+    return withSpan(
+      `HTTP ${request.method}`,
+      { "http.request.method": request.method, "http.route.group": group },
+      async (span) => {
+        const res = (await handle()) as Response;
+        const status = res?.status ?? 0;
+        span.setAttribute("http.response.status_code", status);
+        o.metrics.http(request.method, group, status, (performance.now() - started) / 1000);
+        return res;
+      },
+      SpanKind.SERVER,
+    );
+  };
+
   const app = new Elysia()
+    .wrap((handle: (...args: unknown[]) => unknown, request: Request) => (...args: unknown[]) => traced(request, () => handle(...args)))
     // Unexpected errors get a plain 500: never echo internal messages (file paths, SQL) back to the client.
     .onError({ as: "global" }, ({ code, error, set, request }) => {
       // An unknown control secret answers in JSON, so a control page can tell it apart from a proxy's 404 while the
@@ -55,6 +86,7 @@ export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
       if (code === "NOT_FOUND" || code === "VALIDATION" || code === "PARSE" || code === "INVALID_COOKIE_SIGNATURE") return;
       if (typeof code === "number") return; // an explicit status(...) from a handler
       log.error("http.error", "request failed", { method: request.method }, error);
+      o.onError(error, { where: `HTTP ${request.method}` });
       set.status = 500;
       return "Internal error";
     })

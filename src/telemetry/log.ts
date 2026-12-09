@@ -4,13 +4,16 @@
  *   {"level":"info","bot":"songqueue","install":3,"event":"gateway.connected","msg":"connected to Joystick gateway"}
  *   {"level":"error","bot":"songqueue","channel":"abc","event":"handler.failed","where":"onTip","msg":"onTip failed","err":"TypeError: x is undefined","stack":"at …"}
  *
- * Field order: level, bot, the logger's fixed fields, event, the call's fields, msg, error fields.
+ * Field order: level, bot, the logger's fixed fields, event, the call's fields, msg, error fields, then `trace_id` and
+ * `span_id` when the line was written inside a trace.
  *
  * Privacy: log shapes, counts and ids only. Never a username, chat text, tip message, token or control
  * secret, in a field or in `msg`. Error messages are logged, so never put viewer text in a thrown error's message.
  *
  * `info` goes to stdout; `warn` and `error` go to stderr.
  */
+
+import { traceIds } from "./tracing";
 
 /** A field: a primitive, or a small JSON value (e.g. an event's shape), written as nested JSON. */
 export type LogValue = string | number | boolean | null | undefined | { [k: string]: unknown } | unknown[];
@@ -86,7 +89,9 @@ export function createLogger(bot: string, base: LogFields = {}, sink: LogSink = 
   const fixed: LogFields = { bot, ...base };
   const write = (level: LogLevel, event: string, msg: string, fields?: LogFields, err?: unknown) => {
     try {
-      sink(level, formatLine(level, fixed, event, msg, fields, err));
+      const ids = traceIds();
+      const line = formatLine(level, fixed, event, msg, fields, err);
+      sink(level, ids ? `${line.slice(0, -1)},"trace_id":"${ids.trace_id}","span_id":"${ids.span_id}"}` : line);
     } catch {
       // Logging must never break the bot.
     }

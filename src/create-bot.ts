@@ -16,7 +16,11 @@ import { builtInSettings, resolveSettings, type SettingsSchema, type SettingsVal
 import type { BotDefinition, ChannelCtx, Runtime, Sender } from "./runtime/types";
 import { openDb } from "./storage/db";
 import { createStore } from "./storage/store";
+import { safeErrorHook } from "./telemetry/errors";
+import { createFlags } from "./telemetry/flags";
 import { createLogger, type Logger, type LogSink } from "./telemetry/log";
+import { createMetrics } from "./telemetry/metrics";
+import { withSpan } from "./telemetry/tracing";
 import { createServer } from "./web/server";
 
 /** Identifies this build for clients: the GIT_COMMIT it was built from when that's set, else a random id per start. */
@@ -70,6 +74,8 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
   const config = { ...loadConfig({ dbPath: `${def.info.slug}.sqlite` }), ...opts.config };
   const clock = opts.clock ?? systemClock;
   const log: Logger = createLogger(def.info.slug, {}, opts.logSink);
+  const metrics = createMetrics(def.info.slug);
+  const onError = safeErrorHook(def.onError);
   const db = openDb(config.dbPath, def.schema ?? {}, def.migrationsFolder);
   const store = createStore(db, clock, tokenChannel);
   const fetchImpl: Fetch = opts.fetch ?? ((url, init) => fetch(url, init));
@@ -90,6 +96,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       def.onUninstall?.(channelId);
     } catch (e) {
       log.error("handler.failed", "onUninstall failed", { channel: channelId, where: "onUninstall" }, e);
+      onError(e, { where: "onUninstall", channelId });
     }
   }
 
@@ -99,6 +106,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     oauth,
     config,
     log,
+    metrics,
     tag: def.info.slug,
     onEvent: (ev) => handleEvent(ev),
     onClosed: (channelId) => live.forget(channelId),
@@ -143,7 +151,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       if (kind !== "whisper" && !opts?.evenIfPaused && store.channels.find(channelId)?.paused) return;
       sender(channelId, { kind, text: chatSafe(text), to, ...(opts?.important ? { important: true } : {}) });
     },
-    joystickApi: createJoystickApi({ fetch: fetchImpl, token: installs.token }),
+    joystickApi: createJoystickApi({ fetch: fetchImpl, token: installs.token, onCall: (c) => metrics.rest(c.method, c.route, c.status, c.seconds) }),
     joystick: (channelId) => joystickClient(rt.joystickApi, channelId, (data) => installs.action(channelId, data)),
     uninstall: (channelId) => installs.uninstall(channelId),
     async whisper(channelId, username, text) {
@@ -168,9 +176,11 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     isInstalled: (channelId) => !!store.installs.byChannel(channelId),
     liveNow: (channelId) => live.now(channelId),
     log,
+    flags: createFlags(def.info.slug),
   };
 
-  const pipeline = createPipeline(def, rt, log);
+  const pipeline = createPipeline(def, rt, log, metrics, onError);
+  metrics.observe({ installs: () => installs.size, connected: () => installs.connected, queued: () => installs.waiting });
 
   /** Every event, from the gateway or a test: a stream start or end updates the channel's live status first. */
   function handleEvent(ev: any) {
@@ -180,7 +190,16 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     const se = parseStreamEvent(ev);
     const change = se ? liveChange(se.type) : undefined;
     if (se && change !== undefined) live.set(se.channelId, change);
-    pipeline.handleEvent(ev);
+    // One trace per event: what the bot does about it (its handler, database writes, calls to Joystick) hangs off this.
+    withSpan(
+      "joystick.event",
+      {
+        "joystick.event.type": String(ev?.type ?? ev?.event ?? "unknown").slice(0, 40),
+        ...(ev?.channel_id != null ? { "joystick.channel.id": String(ev.channel_id) } : {}),
+        ...(typeof ev?.id === "string" ? { "joystick.event.id": ev.id } : {}),
+      },
+      () => pipeline.handleEvent(ev),
+    );
   }
 
   const { app, pruneVisitors } = createServer({
@@ -189,6 +208,8 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     config,
     clock,
     log,
+    metrics,
+    onError,
     store,
     oauth,
     fullSchema,
@@ -260,9 +281,10 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
         tick = setInterval(() => {
           try {
             const r: unknown = onTick();
-            if (r instanceof Promise) r.catch((e) => log.error("tick.failed", "tick failed", {}, e));
+            if (r instanceof Promise) r.catch((e) => (log.error("tick.failed", "tick failed", {}, e), onError(e, { where: "onTick" })));
           } catch (e) {
             log.error("tick.failed", "tick failed", {}, e);
+            onError(e, { where: "onTick" });
           }
         }, 1000);
       heartbeatTimer = setInterval(heartbeat, HEARTBEAT_MS);
@@ -285,6 +307,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       clearInterval(liveTimer);
       liveTimer = undefined;
       running = false;
+      metrics.close();
       installs.stopAll();
       // Only a server that was started (tests never start one) can be stopped.
       if (app.server) void app.stop().catch(() => {});

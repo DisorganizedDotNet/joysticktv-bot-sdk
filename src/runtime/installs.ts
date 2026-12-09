@@ -5,6 +5,7 @@ import { Gateway } from "../joystick/gateway";
 import { REFRESH_EARLY_MS, tokenScope, type OAuth } from "../joystick/oauth";
 import type { Install, Store } from "../storage/store";
 import type { Logger } from "../telemetry/log";
+import type { Metrics } from "../telemetry/metrics";
 import type { BotConfig } from "./config";
 import { Outbox, type Outgoing } from "./outbox";
 
@@ -13,6 +14,7 @@ export type InstallsOptions = {
   oauth: OAuth;
   config: BotConfig;
   log: Logger;
+  metrics: Metrics;
   /** Names the bot in the gateway's own log lines. */
   tag: string;
   /** An event for a channel, from that channel's own connection. */
@@ -23,7 +25,7 @@ export type InstallsOptions = {
   onGone(channelId: string): void;
   /** A connection for a known channel was just started. */
   onStarted?(channelId: string): void;
-  /** Joystick refused an action (already logged; for counting). */
+  /** Joystick refused an action (already logged; for the heartbeat's count). */
   onRefused?(): void;
 };
 
@@ -34,7 +36,7 @@ const asAction = (channelId: string, msg: Outgoing) =>
     : { action: "send_message", text: msg.text, channel_id: channelId };
 
 export function createInstalls(o: InstallsOptions) {
-  const { store, oauth, config, log } = o;
+  const { store, oauth, config, log, metrics } = o;
   const gateways = new Map<number, Gateway>();
   const outboxes = new Map<Gateway, Outbox>();
   const byChannel = new Map<string, Gateway>();
@@ -132,10 +134,12 @@ export function createInstalls(o: InstallsOptions) {
         if (install.channelId && !store.installs.byChannel(install.channelId)) o.onGone(install.channelId);
       },
       onScope: (scope) => install.channelId && store.channels.setScope(install.channelId, scope),
-      onError: () => o.onRefused?.(),
+      onError: () => (metrics.refusedAction(), o.onRefused?.()),
+      onDisconnected: (code) => metrics.disconnect(code),
+      onRefresh: (result) => metrics.tokenRefresh(result),
     });
     gateways.set(install.id, gw);
-    outboxes.set(gw, new Outbox((channelId, msg) => gw.action(asAction(channelId, msg)), config.sendIntervalMs, config.sendQueueMax, log.child({ install: install.id })));
+    outboxes.set(gw, new Outbox((channelId, msg) => gw.action(asAction(channelId, msg)), config.sendIntervalMs, config.sendQueueMax, log.child({ install: install.id }), metrics.dropped));
     if (install.channelId) {
       byChannel.set(install.channelId, gw);
       const scope = tokenScope(install.accessToken);
