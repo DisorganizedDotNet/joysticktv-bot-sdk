@@ -424,6 +424,12 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
         log.warn("bot.stopping_unfinished", "stopping with work unfinished: tips are kept and retried at the next start; other handlers and queued chat are lost", { handlers: pipeline.busy, queued: installs.waiting });
       try {
         bot.stop();
+        // A token refresh Joystick is still answering must be stored before the database closes: Joystick has already
+        // retired the old token, so losing the new one loses the install. Its request times out by itself.
+        const refreshes = installs.settled();
+        const waited = await Promise.race([refreshes.then(() => true), Bun.sleep(Math.max(1000, until - Date.now())).then(() => false)]);
+        if (!waited) log.error("bot.stopping_unfinished", "stopping while a token refresh is still unanswered: if Joystick completes it, that install's new tokens are lost");
+        if (app.server) await Promise.race([app.stop().catch(() => {}), Bun.sleep(500)]);
         db.$client.close();
       } catch (e) {
         log.error("bot.stop_failed", "clean stop failed", {}, e);

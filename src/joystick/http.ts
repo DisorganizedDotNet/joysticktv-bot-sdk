@@ -14,7 +14,11 @@ export const routeOf = (path: string) => `/${path.replace(/^\/api\/v1/, "").spli
 function reasonOf(body: string): string {
   try {
     const j = JSON.parse(body);
-    if (j && typeof j.errors === "object" && j.errors) return ` (${Object.keys(j.errors).slice(0, 5).join(", ")})`;
+    if (j && typeof j.errors === "object" && j.errors) {
+      // Only names that look like field names: Joystick's answer is not ours to repeat word for word.
+      const names = Object.keys(j.errors).filter((k) => /^[a-z_]{1,40}$/i.test(k)).slice(0, 5);
+      return names.length ? ` (${names.join(", ")})` : "";
+    }
     if (typeof j?.error === "string" && /^[a-z_]{1,40}$/.test(j.error)) return ` (${j.error})`;
   } catch {}
   return "";
