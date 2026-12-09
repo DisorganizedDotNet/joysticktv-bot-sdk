@@ -8,6 +8,8 @@ export type Outgoing = { kind: MessageKind; text: string; to?: string; important
 export const MAX_WAIT_MS = 2 * 60 * 1000;
 /** Tip announcements waiting beyond this are dropped, oldest first. */
 export const MAX_TIPS_WAITING = 15;
+/** After the journal couldn't be written or read, how long it is left alone. */
+export const JOURNAL_BUSY_MS = 5000;
 /** How soon to try again when the socket wasn't ready. */
 const RETRY_MS = 1000;
 
@@ -21,7 +23,12 @@ type Queued = { msg: Outgoing; at: number; row?: number };
  */
 export type Journal = {
   add(channelId: string, msg: Outgoing, at: number): number;
-  take(row: number): boolean;
+  /**
+   * `channelId`, `msg` and `at` say which message the caller thinks the row holds. A row id can come round again (a
+   * transaction that is rolled back gives its ids back), so a row is only taken, and only sent, if it still holds
+   * that message.
+   */
+  take(row: number, channelId: string, msg: Outgoing, at: number): boolean;
 };
 export type OutboxOptions = {
   journal?: Journal;
@@ -57,24 +64,29 @@ export class Outbox {
   ) {}
 
   private journalDown = false;
+  private journalBusyUntil = 0;
   /** Records a message in the journal. Not recorded (it waits in memory only) if the journal can't take it now. */
   private record(channelId: string, msg: Outgoing, at: number): number | undefined {
     if (!this.o.journal) return undefined;
+    // After a failure, a few seconds without trying: a locked database makes every try wait out its whole timeout
+    // with the event loop stopped, and chat matters more than its record.
+    if (Date.now() < this.journalBusyUntil) return undefined;
     try {
       const row = this.o.journal.add(channelId, msg, at);
       this.journalDown = false;
       return row;
     } catch (e) {
+      this.journalBusyUntil = Date.now() + JOURNAL_BUSY_MS;
       if (!this.journalDown) this.log?.warn("outbox.journal_failed", "outgoing chat couldn't be recorded: it waits in memory only, and is lost if the bot stops before it is sent", { channel: channelId }, e);
       this.journalDown = true;
       return undefined;
     }
   }
   /** A message that will never be sent: its record goes too. */
-  private forget(item: Queued | undefined) {
+  private forget(channelId: string, item: Queued | undefined) {
     if (item?.row === undefined) return;
     try {
-      this.o.journal?.take(item.row);
+      this.o.journal?.take(item.row, channelId, item.msg, item.at);
     } catch {
       // Left behind: it is too old to send by the time anything reads it again, and is cleaned up then.
     }
@@ -93,7 +105,7 @@ export class Outbox {
     if (msg.kind === "command") {
       q.push(item);
       let waiting = q.filter((i) => i.msg.kind === "command").length;
-      while (waiting-- > this.maxCommands) (this.forget(q.splice(q.findIndex((i) => i.msg.kind === "command"), 1)[0]), this.onDropped?.("too_many_commands", 1));
+      while (waiting-- > this.maxCommands) (this.forget(channelId, q.splice(q.findIndex((i) => i.msg.kind === "command"), 1)[0]), this.onDropped?.("too_many_commands", 1));
     } else {
       const firstCommand = q.findIndex((i) => i.msg.kind === "command");
       if (firstCommand === -1) q.push(item);
@@ -101,7 +113,7 @@ export class Outbox {
       // A burst of tiny tips can't starve chat either: keep at most MAX_TIPS_WAITING announcements (whispers are never dropped).
       const droppable = (i: Queued) => i.msg.kind === "tip" && !i.msg.important;
       let tips = q.filter(droppable).length;
-      while (tips-- > MAX_TIPS_WAITING) (this.forget(q.splice(q.findIndex(droppable), 1)[0]), this.onDropped?.("too_many_tips", 1));
+      while (tips-- > MAX_TIPS_WAITING) (this.forget(channelId, q.splice(q.findIndex(droppable), 1)[0]), this.onDropped?.("too_many_tips", 1));
     }
     this.pump(channelId);
   }
@@ -142,7 +154,7 @@ export class Outbox {
     const timer = setTimeout(() => {
       this.timers.delete(channelId);
       let stale = 0;
-      while (q.length && Date.now() - q[0]!.at > MAX_WAIT_MS) (this.forget(q.shift()), stale++); // too stale to say now
+      while (q.length && Date.now() - q[0]!.at > MAX_WAIT_MS) (this.forget(channelId, q.shift()), stale++); // too stale to say now
       // Count only: a whisper's text can hold a control-page secret.
       if (stale) {
         this.onDropped?.("stale", stale);
@@ -156,11 +168,15 @@ export class Outbox {
       // Nothing leaves the journal until it can actually be sent: while the socket is away, what waits stays on disk.
       if (this.o.ready && !this.o.ready(channelId)) return this.pump(channelId, true);
       if (item.row !== undefined) {
+        // The database was busy a moment ago: every try waits out its whole timeout with everything else stopped, so
+        // it isn't tried again straight away.
+        if (Date.now() < this.journalBusyUntil) return this.pump(channelId, true);
         let mine: boolean;
         try {
-          mine = this.o.journal!.take(item.row);
+          mine = this.o.journal!.take(item.row, channelId, item.msg, item.at);
         } catch {
-          return this.pump(channelId, true); // the database is busy: try again shortly
+          this.journalBusyUntil = Date.now() + JOURNAL_BUSY_MS;
+          return this.pump(channelId, true); // the database is busy: try again later
         }
         item.row = undefined;
         if (!mine) {

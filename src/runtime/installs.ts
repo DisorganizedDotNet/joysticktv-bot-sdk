@@ -50,7 +50,7 @@ export function createInstalls(o: InstallsOptions) {
   };
 
   /** Waiting chat is recorded in the bot's database, so a restart doesn't lose it. */
-  const journal: Journal = { add: (channelId, msg, at) => store.outgoing.add(channelId, msg, at), take: (row) => store.outgoing.take(row) };
+  const journal: Journal = { add: (channelId, msg, at) => store.outgoing.add(channelId, msg, at), take: (row, channelId, msg, at) => store.outgoing.take(row, channelId, msg, at) };
 
   // One connection for the whole bot ("single"): every install still has a Gateway, which keeps its tokens fresh, but
   // only one of them, the carrier, holds a socket. Every channel's events arrive on it and every channel's chat goes
@@ -114,14 +114,18 @@ export function createInstalls(o: InstallsOptions) {
     const rows = store.installs.all().filter((i) => i.channelId === channelId);
     if (!rows.length) return;
     const stopped: (Gateway | undefined)[] = [];
-    for (const i of rows) {
-      const gw = gateways.get(i.id);
-      stopGateway(gw);
-      gateways.delete(i.id);
-      stopped.push(gw);
-      store.installs.remove(i.id);
+    try {
+      for (const i of rows) {
+        const gw = gateways.get(i.id);
+        stopGateway(gw);
+        gateways.delete(i.id);
+        stopped.push(gw);
+        store.installs.remove(i.id);
+      }
+    } finally {
+      // Whatever happened to the rows (a busy database), a stopped connection never stays the bot's only one.
+      for (const gw of stopped) gone(gw, "its install was removed");
     }
-    for (const gw of stopped) gone(gw, "its install was removed");
     byChannel.delete(channelId);
     uninstallAsked.delete(channelId);
     log.info("install.removed", `install removed: ${why}`, { channel: channelId, installs: rows.map((i) => i.id).join(",") });
@@ -236,7 +240,6 @@ export function createInstalls(o: InstallsOptions) {
     });
     outboxes.set(gw, box);
     if (single && !install.channelId) log.warn("gateway.no_channel", "this install's token doesn't name its channel: with one connection for the whole bot, its events can't be told apart and are not handled", { install: install.id });
-    if (single && (!carrier || !installOf.has(carrier))) carry(gw);
     if (install.channelId) {
       // What was waiting to go out when the bot last stopped (or when this channel's connection was replaced).
       try {
@@ -250,6 +253,9 @@ export function createInstalls(o: InstallsOptions) {
       if (scope) store.channels.setScope(install.channelId, scope);
       o.onStarted?.(install.channelId);
     }
+    // Last, with nothing after it that can fail: a carrier that was chosen but never started would leave the whole bot
+    // without a connection.
+    if (single && (!carrier || !installOf.has(carrier))) carry(gw);
     gw.start();
   }
 
