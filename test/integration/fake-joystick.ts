@@ -96,13 +96,28 @@ export function fakeJoystick() {
   });
 
   const base = `http://127.0.0.1:${server.port}`;
+  const handedOut = new Set<number>();
   const RealSocket = globalThis.WebSocket;
   return {
+    port: server.port,
     installs,
     actions,
     rest,
     tokenCalls,
     sockets,
+    /**
+     * A port for a bot under test to listen on: free right now, and never this fake's own. A bot's web server listens
+     * with port reuse on, so on some systems "any free port" can turn out to be a port something else is already
+     * listening on, this fake included; the bot's requests to "Joystick" would then be answered by the bot itself.
+     */
+    freePort(): number {
+      for (;;) {
+        const probe = Bun.serve({ port: 0, fetch: () => new Response("") });
+        const port = probe.port!;
+        probe.stop(true);
+        if (port !== server.port && !handedOut.has(port)) return handedOut.add(port), port;
+      }
+    },
     /** A code a streamer's approval would produce for the channel. */
     approve(channel: string) {
       const code = `code-${channel}-${crypto.randomUUID()}`;
