@@ -6,18 +6,64 @@
   "license": "UNLICENSED",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./schema": "./src/schema.ts",
-    "./testing": "./src/testing.ts",
-    "./types": "./src/types.ts",
-    "./commands": "./src/commands.ts",
-    "./settings": "./src/settings.ts",
-    "./static": "./src/static.ts"
+    ".": {
+      "bun": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./joystick": {
+      "bun": "./src/joystick/index.ts",
+      "types": "./dist/joystick/index.d.ts",
+      "default": "./dist/joystick/index.js"
+    },
+    "./schema": {
+      "bun": "./src/storage/schema.ts",
+      "types": "./dist/storage/schema.d.ts",
+      "default": "./dist/storage/schema.js"
+    },
+    "./testing": {
+      "bun": "./src/testing/index.ts",
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
+    },
+    "./telemetry": {
+      "bun": "./src/telemetry/index.ts",
+      "types": "./dist/telemetry/index.d.ts",
+      "default": "./dist/telemetry/index.js"
+    },
+    "./types": {
+      "bun": "./src/types.ts",
+      "types": "./dist/types.d.ts",
+      "default": "./dist/types.js"
+    },
+    "./commands": {
+      "bun": "./src/runtime/commands.ts",
+      "types": "./dist/runtime/commands.d.ts",
+      "default": "./dist/runtime/commands.js"
+    },
+    "./settings": {
+      "bun": "./src/runtime/settings.ts",
+      "types": "./dist/runtime/settings.d.ts",
+      "default": "./dist/runtime/settings.js"
+    },
+    "./static": {
+      "bun": "./src/web/static.ts",
+      "types": "./dist/web/static.d.ts",
+      "default": "./dist/web/static.js"
+    }
   },
-  "files": ["src"],
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "SECURITY.md",
+    "CHANGELOG.md"
+  ],
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit -p .",
+    "build": "bun run scripts/build.ts",
+    "prepack": "bun run scripts/build.ts",
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
@@ -29,5 +75,8 @@
     "@types/bun": "1.4.5",
     "drizzle-kit": "0.31.11",
     "typescript": "7.0.2"
+  },
+  "engines": {
+    "bun": ">=1.2.0"
   }
 }

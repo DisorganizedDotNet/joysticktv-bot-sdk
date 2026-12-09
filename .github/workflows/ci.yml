@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   test:
-    name: Tests, typecheck, migrations
+    name: Tests, typecheck, migrations, package
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -34,6 +34,7 @@ jobs:
       - run: scripts/checks.sh tests
       - run: scripts/checks.sh typecheck
       - run: scripts/checks.sh migrations
+      - run: scripts/checks.sh package
 
   lint:
     name: Workflows, shell

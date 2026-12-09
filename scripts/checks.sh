@@ -6,6 +6,7 @@
 #   migrations   the schema matches its migrations     audit        known-vulnerable dependencies (high and up fail)
 #   secrets      gitleaks over the whole git history   workflows    actionlint + zizmor on .github/workflows
 #   shell        shellcheck                            sast         semgrep
+#   package      packs the SDK and uses it from a separate project
 #
 # The scanners run from their publishers' images, pinned by digest: nothing is installed, and a new release can't change
 # what CI runs until the digest here changes. They get the repo read-only and, where they don't need it, no network.
@@ -66,8 +67,59 @@ check_sast() {
     --exclude node_modules --exclude dist .
 }
 
-[ $# -gt 0 ] || { sed -n '2,11p' "$0" >&2; exit 2; }
-[ "$1" = all ] && set -- tests typecheck migrations audit secrets workflows shell sast
+# Packs the SDK as it would be published and uses it from a separate project: type-checked with stricter settings than
+# the SDK's own (which only works if a consumer checks against the built declarations, not the source), run under Bun,
+# and the entry a web page imports loaded by Node (which reads the built JavaScript).
+check_package() {
+  work=$(mktemp -d)
+  bun pm pack --destination "$work" >/dev/null
+  tarball=$(ls "$work"/*.tgz)
+  mkdir "$work/app"
+  cat > "$work/app/package.json" <<JSON
+{ "name": "consumer", "private": true, "type": "module" }
+JSON
+  cat > "$work/app/tsconfig.json" <<JSON
+{ "compilerOptions": { "target": "ESNext", "module": "Preserve", "moduleResolution": "bundler", "strict": true,
+    "exactOptionalPropertyTypes": true, "noImplicitReturns": true, "noEmit": true, "skipLibCheck": true, "types": ["bun"] },
+  "include": ["bot.ts"] }
+JSON
+  cat > "$work/app/bot.ts" <<'TS'
+import { createBot, defineCommands, type BotOptions } from "joysticktv-bot-sdk";
+import { parseTip } from "joysticktv-bot-sdk/joystick";
+import { installs } from "joysticktv-bot-sdk/schema";
+import { testBot } from "joysticktv-bot-sdk/testing";
+
+const make = (opts: BotOptions) =>
+  createBot(
+    {
+      info: { name: "Ping", slug: "ping", command: "ping", emoji: "🏓", operatorName: "Consumer", contactEmail: "" },
+      scopes: ["chat:read", "chat:write"],
+      commands: defineCommands({ status: { what: "Answers pong", reply: "chat" } }, { overlay: false }),
+      handlers: { status: (ctx) => ctx.reply("pong") },
+    },
+    opts,
+  );
+const t = testBot(make);
+t.chat("viewer", "!ping");
+const said = t.take();
+if (said[0] !== "pong") throw new Error(`expected pong, got ${JSON.stringify(said)}`);
+if (parseTip({ type: "tipped", channel_id: "c", data: { who: "kat", how_much: 5 } })?.amount !== 5) throw new Error("parseTip");
+if (!installs) throw new Error("schema");
+console.log("consumer ok");
+TS
+  (
+    cd "$work/app"
+    bun add "$tarball" >/dev/null 2>&1
+    bun add -d typescript@7.0.2 @types/bun@1.4.5 >/dev/null 2>&1
+    bunx tsc -p .
+    bun run bot.ts 2>/dev/null | tail -1
+    node -e "import('joysticktv-bot-sdk/commands').then((m) => { if (typeof m.defineCommands !== 'function') process.exit(1); console.log('node loads the web entry'); })"
+  )
+  rm -rf "$work"
+}
+
+[ $# -gt 0 ] || { sed -n '2,12p' "$0" >&2; exit 2; }
+[ "$1" = all ] && set -- tests typecheck migrations package audit secrets workflows shell sast
 for check in "$@"; do
   echo "==== $check"
   case "$check" in
@@ -79,6 +131,7 @@ for check in "$@"; do
     workflows) check_workflows ;;
     shell) check_shell ;;
     sast) check_sast ;;
+    package) check_package ;;
     *) echo "unknown check: $check" >&2; exit 2 ;;
   esac
 done
