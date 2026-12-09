@@ -40,12 +40,17 @@ export type ServerOptions<S extends SettingsSchema> = {
 
 /** An address as written by a proxy or a socket, down to the address itself: no brackets, port or zone. */
 function bareAddress(address: unknown): string {
-  let a = String(address ?? "").trim().toLowerCase();
+  // Only text is an address. Anything else a `clientIp` might return (nothing, a promise, an object) is "unknown".
+  if (typeof address !== "string") return "?";
+  let a = address.trim().toLowerCase().slice(0, 64);
   if (!a) return "?";
   const bracketed = a.match(/^\[([^\]]+)\](?::\d+)?$/);
   if (bracketed) a = bracketed[1]!;
   else if (/^\d+\.\d+\.\d+\.\d+:\d+$/.test(a)) a = a.slice(0, a.lastIndexOf(":"));
   a = a.replace(/%.*$/, ""); // an interface zone ("fe80::1%eth0")
+  // "001.002.003.004" is the same address as "1.2.3.4".
+  const v4 = a.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) a = v4.slice(1).map((n) => String(Number(n))).join(".");
   return a || "?";
 }
 
@@ -168,7 +173,15 @@ export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
       // /favicon.svg), never "/y/x.css".
       if (path === "/health" || path.startsWith("/_astro/") || /^\/[^/]+\.(?:js|css|png|jpe?g|gif|svg|webp|ico|woff2?|txt|webmanifest)$/i.test(path)) return;
       const who = visitor(request, server);
-      if (!apiLimiter.allow(limitKey(who), config.apiRequestsPerMinute, coarseKey(who)))
+      let key = "?";
+      let wider = "?";
+      try {
+        key = limitKey(who);
+        wider = coarseKey(who);
+      } catch {
+        // An address that can't be read counts as unknown; it never fails the request.
+      }
+      if (!apiLimiter.allow(key, config.apiRequestsPerMinute, wider))
         return new Response("Too many requests", { status: 429, headers: { "retry-after": "60" } });
     })
     // `build` changes with every new build (the git commit, or a per-start id when unknown), so an open overlay can

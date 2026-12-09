@@ -36,7 +36,9 @@ A tip is written to `pending_events` before your `onTip` runs and removed when i
 - **Write through `bot.db`.** The transaction holds the database's write lock while your handler runs. A write through
   another connection to the same file fails ("database is locked"), and so does a handler that issues its own raw
   `BEGIN`.
-- **If `onTip` is async**, it can't be made atomic. Write it so that running it twice for one tip does no harm.
+- **If `onTip` is async**, it can't be made atomic. Write it so that running it twice for one tip does no harm. That
+  can happen after a failure, after a restart, or when one run takes longer than two minutes (the SDK logs
+  `tip.late_result` when a run reports after another has taken over).
 - **What a second run can't undo:** anything outside the bot's database and its chat queue, such as a whisper already
   sent or a value changed only in memory. `tip.attempt` is 1 on the first run and higher on a later one, so a handler
   can skip what must not be repeated. `tip.receivedAt` says when the tip arrived.

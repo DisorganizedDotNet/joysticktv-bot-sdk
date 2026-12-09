@@ -1,6 +1,7 @@
 // createBot: puts the pieces together. The Joystick connections (runtime/installs), live status (runtime/live), the
 // event pipeline (runtime/pipeline), storage and the web server (web/server), and the timers that keep them going.
 import { NotFoundError } from "elysia";
+import { statSync } from "node:fs";
 import { liveChange, parseStreamEvent, parseUninstall } from "./joystick/events";
 import { createJoystickApi } from "./joystick/http";
 import { createOAuth, tokenChannel, type Fetch } from "./joystick/oauth";
@@ -39,6 +40,12 @@ export type BotOptions = {
 
 /** How often a running bot writes its `bot.heartbeat` line (gateway state and event counts). */
 export const HEARTBEAT_MS = 60_000;
+/**
+ * How long a stopping bot waits for a token refresh Joystick hasn't answered yet. With the 3 seconds for handlers and
+ * queued chat and the 5 for `onShutdown`, a bot can take up to about 16 seconds to stop in the worst case: give it that
+ * (a container's stop grace period, a service's stop timeout) so it isn't killed first.
+ */
+export const REFRESH_WAIT_MS = 8000;
 /** How long `onShutdown` may take before the process exits anyway. */
 export const SHUTDOWN_HOOK_MS = 5000;
 /** How often a running bot asks Joystick whether each channel is live (start and end events update it at once). */
@@ -88,12 +95,23 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
   // public address that hands out every channel's control link, so they are refused there.
   if (config.enableTestRoutes && !isLocalUrl(config.publicUrl))
     throw new Error(`${def.info.slug}: ENABLE_TEST_ROUTES is on but PUBLIC_URL (${config.publicUrl}) is not a local address. The test routes let anyone act as any streamer: turn them off, or use localhost or a .test name.`);
+  // And they are only ever served to this machine, whatever address is asked for.
+  if (config.enableTestRoutes && config.host && !["127.0.0.1", "::1", "localhost"].includes(config.host))
+    throw new Error(`${def.info.slug}: ENABLE_TEST_ROUTES is on but HOST (${config.host}) is not this machine only. Use 127.0.0.1, or turn the test routes off.`);
   const clock = opts.clock ?? systemClock;
   const log: Logger = createLogger(def.info.slug, {}, opts.logSink);
   const metrics = createMetrics(def.info.slug);
   const onError = safeErrorHook(def.onError, log);
   const db = openDb(config.dbPath, def.schema ?? {}, def.migrationsFolder);
   const store = createStore(db, clock, tokenChannel);
+  // A new database is created for the bot's user alone; one that was already there keeps the permissions it has. If
+  // those let others read it, say so: it holds every streamer's tokens.
+  if (config.dbPath !== ":memory:" && config.dbPath !== "" && !config.dbPath.startsWith("file:")) {
+    try {
+      const mode = statSync(config.dbPath).mode & 0o777;
+      if (mode & 0o077) log.warn("db.permissions", "the database file can be read by other users on this machine; it holds every streamer's tokens (chmod 600 it unless that is intended)", { mode: mode.toString(8) });
+    } catch {}
+  }
   const fetchImpl: Fetch = opts.fetch ?? ((url, init) => fetch(url, init));
   const oauth = createOAuth(config, def.scopes, fetchImpl);
 
@@ -317,6 +335,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
   }
 
   let shuttingDown = false;
+  let stopping: Promise<void> | undefined;
   const bot = {
     app,
     db,
@@ -391,7 +410,8 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       process.once("exit", (code) => log.info("bot.exit", "exiting", { code, uptime_s: Math.round((Date.now() - startedAt) / 1000) }));
       // With the test routes on, the server only answers this machine, whatever PUBLIC_URL says: they let whoever can
       // reach them act as any streamer.
-      app.listen({ port: config.port, maxRequestBodySize: config.maxRequestBodyBytes, ...(config.enableTestRoutes ? { hostname: "127.0.0.1" } : {}) });
+      const hostname = config.host ?? (config.enableTestRoutes ? "127.0.0.1" : undefined);
+      app.listen({ port: config.port, maxRequestBodySize: config.maxRequestBodyBytes, ...(hostname ? { hostname } : {}) });
       log.info("bot.listening", `${def.info.emoji} ${def.info.name} on http://localhost:${config.port}`, { port: config.port, public: config.publicUrl });
     },
     stop() {
@@ -414,7 +434,13 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
      * out, then the Joystick connections, the web server and the database close (which also folds SQLite's write-ahead
      * log back into the file), and the process exits.
      */
-    async shutdown(signal: string, o: { drainMs?: number; exit?: (code: number) => void } = {}) {
+    shutdown(signal: string, o: { drainMs?: number; exit?: (code: number) => void } = {}): Promise<void> {
+      // Called twice (SIGTERM, then SIGINT), it is the one shutdown both callers wait for.
+      stopping ??= bot.shutDown(signal, o);
+      return stopping;
+    },
+    /** The steps of `shutdown`. Use `shutdown`. */
+    async shutDown(signal: string, o: { drainMs?: number; exit?: (code: number) => void } = {}) {
       const { drainMs = 3000, exit = (code: number) => process.exit(code) } = o;
       if (shuttingDown) return;
       shuttingDown = true;
@@ -429,8 +455,9 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
         bot.stop();
         // A token refresh Joystick is still answering must be stored before the database closes: Joystick has already
         // retired the old token, so losing the new one loses the install. Its request times out by itself.
-        const refreshes = installs.settled();
-        const waited = await Promise.race([refreshes.then(() => true), Bun.sleep(Math.max(1000, until - Date.now())).then(() => false)]);
+        // Almost always there is nothing to wait for. When there is, it is worth several seconds: Joystick has already
+        // retired the old token, so losing the new one loses the install.
+        const waited = await Promise.race([installs.settled().then(() => true), Bun.sleep(REFRESH_WAIT_MS).then(() => false)]);
         if (!waited) log.error("bot.stopping_unfinished", "stopping while a token refresh is still unanswered: if Joystick completes it, that install's new tokens are lost");
         if (app.server) await Promise.race([app.stop().catch(() => {}), Bun.sleep(500)]);
         db.$client.close();

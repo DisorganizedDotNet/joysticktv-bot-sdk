@@ -239,12 +239,12 @@ test("stopping makes one last attempt to store tokens that couldn't be stored, a
   expect(stored).toEqual(["refresh-2"]);
 });
 
-test("a rejected refresh token is presented once, not on every call; when Joystick then refuses the access token, the install is revoked", async () => {
+test("a rejected refresh token is presented once, not on every call; the install goes only when Joystick says its access token is dead too", async () => {
   let refreshes = 0;
-  let introspections = 0;
+  let accessTokenAlive = true;
   const oauth = {
     refresh: async () => (refreshes++, Promise.reject(revoked())),
-    introspect: async () => (introspections++, { active: true }),
+    introspect: async () => ({ active: accessTokenAlive }),
   } as unknown as OAuth;
   const { gw, revoked: revokedCalls, logged } = gateway({ install: install({ expiresAt: Date.now() + 1000 }), oauth });
   gw.start();
@@ -253,20 +253,95 @@ test("a rejected refresh token is presented once, not on every call; when Joysti
   for (let i = 0; i < 5; i++) expect(await gw.token()).toBe("access-1"); // REST carries on with the token it has
   expect(refreshes).toBe(1);
   expect(logged("gateway.refresh_token_rejected")).toHaveLength(1);
-  expect(revokedCalls()).toBe(0);
 
-  // Joystick closes the socket as unauthorized: the access token is dead too.
+  // A REST call gets a 401 and asks for a fresh token. One 401 is not proof: Joystick is asked, says the access
+  // token still works, and the install stays.
+  expect(gw.token(true)).rejects.toThrow();
+  await Bun.sleep(10);
+  expect(revokedCalls()).toBe(0);
+  expect(refreshes).toBe(1);
+
+  // The gateway closes the socket as unauthorized while Joystick still says the token works (a bad minute on its
+  // side): not removed, and it reconnects.
   const ws = FakeSocket.all.at(-1)!;
   ws.subscribe();
   ws.readyState = 3;
   ws.closed = true;
   ws.onclose!({ code: 4401, reason: "unauthorized" });
   await Bun.sleep(10);
-  expect(revokedCalls()).toBe(1);
-  expect(refreshes).toBe(1); // still not presented again
-  expect(introspections).toBe(1); // and 4401 needed no second opinion
+  expect(revokedCalls()).toBe(0);
   await Bun.sleep(1200);
+  expect(open()).toHaveLength(1);
+
+  // Now Joystick says the access token is dead as well: that is a removed install.
+  accessTokenAlive = false;
+  const again = open()[0]!;
+  again.readyState = 3;
+  again.closed = true;
+  again.onclose!({ code: 4401, reason: "unauthorized" });
+  await Bun.sleep(10);
+  expect(revokedCalls()).toBe(1);
+  expect(refreshes).toBe(1); // the dead refresh token was never presented a second time
+  await Bun.sleep(2300);
   expect(open()).toHaveLength(0); // stopped for good: no reconnect
+});
+
+test("a refresh whose answer never arrived is not blindly repeated: Joystick is asked first whether the token was spent", async () => {
+  let refreshes = 0;
+  const asked: string[] = [];
+  let refreshTokenStillGood = true;
+  const oauth = {
+    refresh: async () => {
+      refreshes++;
+      if (refreshes === 1) throw new Error("The operation timed out"); // no answer: did Joystick complete it?
+      return fresh(2);
+    },
+    introspect: async (token: string) => (asked.push(token), { active: token === "refresh-1" ? refreshTokenStillGood : true }),
+  } as unknown as OAuth;
+  const { gw, saved, revoked: revokedCalls, logged } = gateway({ install: install({ expiresAt: Date.now() + 1000 }), oauth });
+  gw.start();
+  await Bun.sleep(10);
+  expect(refreshes).toBe(1);
+
+  // Joystick says the token is still good: the refresh didn't go through, so presenting it again is safe.
+  expect(await gw.token(true)).toBe("access-2");
+  expect(asked).toEqual(["refresh-1"]);
+  expect(saved.map((s) => s.tokens.refreshToken)).toEqual(["refresh-2"]);
+  gw.stop();
+
+  // The other outcome: Joystick says the token is spent. It did complete the refresh; the answer was lost. The token
+  // is not presented again (that would revoke everything), and the install is kept while its access token works.
+  refreshes = 0;
+  refreshTokenStillGood = false;
+  const lost = gateway({ install: install({ expiresAt: Date.now() + 1000 }), oauth });
+  lost.gw.start();
+  await Bun.sleep(10);
+  expect(await lost.gw.token()).toBe("access-1");
+  expect(refreshes).toBe(1);
+  expect(lost.logged("gateway.refresh_token_rejected")).toHaveLength(1);
+  expect(lost.revoked()).toBe(0);
+  lost.gw.stop();
+  void revokedCalls;
+  void logged;
+});
+
+test("a callback that throws never leaves the gateway without a socket or a reconnect", async () => {
+  const { gw } = gateway({
+    install: install({ expiresAt: Date.now() + 1000 }),
+    oauth: { refresh: async () => fresh(2) } as unknown as OAuth,
+    onRefresh: () => {
+      throw new Error("metrics exporter exploded");
+    },
+    onConnected: () => {
+      throw new Error("so did this");
+    },
+  });
+  gw.start();
+  await Bun.sleep(20);
+  expect(open()).toHaveLength(1);
+  open()[0]!.subscribe();
+  expect(gw.connected).toBe(true);
+  gw.stop();
 });
 
 test("if removing a revoked install fails, nothing ends the process and the gateway keeps going until it can", async () => {

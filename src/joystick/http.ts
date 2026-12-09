@@ -95,7 +95,15 @@ export function createJoystickApi(o: {
     const url = `${API}${path.startsWith("/api/") ? path : `/api/v1${path}`}`;
 
     const call = async (force: boolean) => {
-      const token = await o.token(channelId, force);
+      let token: string;
+      try {
+        token = await o.token(channelId, force);
+      } catch (e) {
+        if (e instanceof JoystickApiError) throw e;
+        // No usable token (it couldn't be refreshed, or the install is gone). Reported like any failed call; the
+        // token error itself is kept as the cause.
+        throw Object.assign(new JoystickApiError(force ? 401 : 0, "no usable access token for the channel", method, path), { cause: e });
+      }
       const headers: Record<string, string> = { Authorization: `Bearer ${token}`, Accept: "application/json" };
       if (body !== undefined) headers["Content-Type"] = "application/json";
       try {
