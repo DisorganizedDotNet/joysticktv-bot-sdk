@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
 Durable outgoing chat, and one connection for the whole bot:
 
