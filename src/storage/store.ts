@@ -1,6 +1,6 @@
-import { and, desc, eq, isNotNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, lt, lte, sql } from "drizzle-orm";
 import type { SdkDb } from "./db";
-import { blockedUsers, channelSettings, installs, seenEvents } from "./schema";
+import { blockedUsers, channelSettings, installs, pendingEvents, seenEvents } from "./schema";
 
 export type Install = typeof installs.$inferSelect;
 export type Tokens = Pick<Install, "accessToken" | "refreshToken" | "expiresAt">;
@@ -78,6 +78,47 @@ export function createStore(db: SdkDb, clock: Clock, channelOf: (accessToken: st
         .all();
       if (clock.now() - lastPrune > 3_600_000) store.pruneSeen();
       return inserted.length > 0;
+    },
+
+    /**
+     * Events that must not be lost (tips): written before the handler runs, removed when it has finished.
+     */
+    pending: {
+      /**
+       * Takes an event in: records its id as seen and stores it as pending, together or not at all. False if the id
+       * was seen before (nothing is stored). `leaseMs` is how long the first run has before a retry may pick it up.
+       */
+      accept(id: string, type: string, channelId: string, payload: Record<string, unknown>, leaseMs: number): boolean {
+        const now = clock.now();
+        return db.transaction((tx) => {
+          const fresh = tx.insert(seenEvents).values({ id, at: now }).onConflictDoNothing().returning({ id: seenEvents.id }).all().length > 0;
+          if (fresh) tx.insert(pendingEvents).values({ id, type, channelId, payload, receivedAt: now, nextAttemptAt: now + leaseMs }).run();
+          return fresh;
+        });
+      },
+      /** Handled: remove it. */
+      done: (id: string) => void db.delete(pendingEvents).where(eq(pendingEvents.id, id)).run(),
+      /** The handler failed: count it and say when to try again. Returns how many times it has failed now. */
+      failed(id: string, error: string, retryInMs: number): number {
+        const row = db
+          .update(pendingEvents)
+          .set({ attempts: sql`${pendingEvents.attempts} + 1`, nextAttemptAt: clock.now() + retryInMs, lastError: error.slice(0, 300) })
+          .where(eq(pendingEvents.id, id))
+          .returning({ attempts: pendingEvents.attempts })
+          .get();
+        return row?.attempts ?? 0;
+      },
+      /** Events whose next attempt is due and that haven't failed `maxAttempts` times, oldest first. */
+      due: (maxAttempts: number, limit = 50) =>
+        db
+          .select()
+          .from(pendingEvents)
+          .where(and(lte(pendingEvents.nextAttemptAt, clock.now()), lt(pendingEvents.attempts, maxAttempts)))
+          .orderBy(asc(pendingEvents.receivedAt))
+          .limit(limit)
+          .all(),
+      /** Everything still waiting, including what was given up on (for an operator to look at). */
+      all: () => db.select().from(pendingEvents).orderBy(asc(pendingEvents.receivedAt)).all(),
     },
 
     /** Deletes event ids older than a week (also run hourly by the bot, so a quiet bot forgets them too). */

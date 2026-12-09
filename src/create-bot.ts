@@ -126,12 +126,32 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     onNotInstalled: (channelId) => installs.confirmUninstalled(channelId),
   });
 
-  const sender: Sender =
+  const deliver: Sender =
     opts.sender ??
     ((channelId, msg) => {
       // Never log the text: it can carry viewer names, viewer text or a control secret.
       if (!installs.send(channelId, msg)) log.warn("send.dropped_no_gateway", "no gateway for channel; dropped a message", { channel: channelId, kind: msg.kind });
     });
+  // Chat queued while `atomically` runs is held back until the database work has committed, and dropped if it didn't.
+  let held: (() => void)[] | null = null;
+  const sender: Sender = (channelId, msg) => {
+    if (held) held.push(() => deliver(channelId, msg));
+    else deliver(channelId, msg);
+  };
+  /**
+   * Runs `fn` in one database transaction, holding back the chat it queues. If it throws, nothing it wrote is kept and
+   * nothing it said goes out, so it can be run again. A handler's own `db.transaction` nests inside as a savepoint.
+   */
+  function atomically(fn: () => void) {
+    if (held) return fn(); // already inside one
+    const mine: (() => void)[] = (held = []);
+    try {
+      db.$client.transaction(fn)();
+    } finally {
+      held = null;
+    }
+    for (const send of mine) send();
+  }
 
   const rt: Runtime<S> = {
     info: def.info,
@@ -181,7 +201,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     flags: createFlags(def.info.slug),
   };
 
-  const pipeline = createPipeline(def, rt, log, metrics, onError);
+  const pipeline = createPipeline(def, rt, log, metrics, onError, atomically);
   metrics.observe({ installs: () => installs.size, connected: () => installs.connected, queued: () => installs.waiting });
 
   /** Every event, from the gateway or a test: a stream start or end updates the channel's live status first. */
@@ -193,15 +213,23 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     const change = se ? liveChange(se.type) : undefined;
     if (se && change !== undefined) live.set(se.channelId, change);
     // One trace per event: what the bot does about it (its handler, database writes, calls to Joystick) hangs off this.
-    withSpan(
-      "joystick.event",
-      {
-        "joystick.event.type": String(ev?.type ?? ev?.event ?? "unknown").slice(0, 40),
-        ...(ev?.channel_id != null ? { "joystick.channel.id": String(ev.channel_id) } : {}),
-        ...(typeof ev?.id === "string" ? { "joystick.event.id": ev.id } : {}),
-      },
-      () => pipeline.handleEvent(ev),
-    );
+    try {
+      withSpan(
+        "joystick.event",
+        {
+          "joystick.event.type": String(ev?.type ?? ev?.event ?? "unknown").slice(0, 40),
+          ...(ev?.channel_id != null ? { "joystick.channel.id": String(ev.channel_id) } : {}),
+          ...(typeof ev?.id === "string" ? { "joystick.event.id": ev.id } : {}),
+        },
+        () => pipeline.handleEvent(ev),
+      );
+    } catch (e) {
+      // Not a bot's handler (those are caught where they run): the SDK itself failed on this event, such as the
+      // database refusing a write. Said once, with the channel, and passed to the error hook like any other.
+      const channelId = ev?.channel_id != null ? String(ev.channel_id) : undefined;
+      log.error("event.failed", "an event couldn't be handled", { ...(channelId ? { channel: channelId } : {}), type: String(ev?.type ?? ev?.event ?? "unknown").slice(0, 40) }, e);
+      onError(e, { where: "event", ...(channelId ? { channelId } : {}) });
+    }
   }
 
   const { app, pruneVisitors } = createServer({
@@ -227,6 +255,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
   };
 
   let tick: ReturnType<typeof setInterval> | undefined;
+  let retry: ReturnType<typeof setInterval> | undefined;
   let prune: ReturnType<typeof setInterval> | undefined;
   let ipPrune: ReturnType<typeof setInterval> | undefined;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
@@ -260,6 +289,8 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     /** For tests: writes the heartbeat line now. */
     heartbeat,
     resetCooldowns: pipeline.resetCooldowns,
+    /** Tries again the tips whose handler failed and whose wait is over (a running bot does this every second). */
+    retryPending: pipeline.retryPending,
     /** For tests: the streamer revokes access (tokens deleted, then the bot's onUninstall). */
     revoke(channelId: string) {
       for (const i of store.installs.all()) if (i.channelId === channelId) store.installs.remove(i.id);
@@ -277,6 +308,15 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       store.pruneSeen();
       prune = setInterval(() => store.pruneSeen(), 3_600_000);
       ipPrune = setInterval(pruneVisitors, 60_000);
+      // Tips left unfinished (a failed handler, or a restart mid-way) are picked up again when their wait is over.
+      retry = setInterval(() => {
+        try {
+          pipeline.retryPending();
+        } catch (e) {
+          log.error("tip.retry_failed", "couldn't look for tips to retry", {}, e);
+          onError(e, { where: "retryPending" });
+        }
+      }, 1000);
       // One bad tick (a busy db, a bot bug) is logged, not allowed to crash the process and every channel with it.
       const onTick = def.onTick;
       if (onTick)
@@ -303,6 +343,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     },
     stop() {
       clearInterval(tick);
+      clearInterval(retry);
       clearInterval(prune);
       clearInterval(ipPrune);
       clearInterval(heartbeatTimer);
@@ -323,9 +364,13 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       const { drainMs = 3000, exit = (code: number) => process.exit(code) } = o;
       if (shuttingDown) return;
       shuttingDown = true;
-      log.info("bot.stopping", `stopping on ${signal}`, { signal, queued: installs.waiting });
+      log.info("bot.stopping", `stopping on ${signal}`, { signal, queued: installs.waiting, handlers: pipeline.busy });
       const until = Date.now() + drainMs;
+      // Handlers still at work finish first (they may queue chat), then what is queued goes out: both within `drainMs`.
+      await Promise.race([pipeline.idle(), Bun.sleep(drainMs)]);
       while (installs.waiting > 0 && Date.now() < until) await Bun.sleep(100);
+      if (pipeline.busy > 0 || installs.waiting > 0)
+        log.warn("bot.stopping_unfinished", "stopping with work unfinished: tips are kept and retried at the next start; other handlers and queued chat are lost", { handlers: pipeline.busy, queued: installs.waiting });
       try {
         bot.stop();
         db.$client.close();

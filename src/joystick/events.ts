@@ -46,7 +46,18 @@ const parseJson = (s: unknown): any => {
   }
 };
 
-const TIP_TEXT = /^(\S+)\s+tipped\s+(\d+)\s+tokens?/i;
+const TIP_TEXT = /^(\S+)\s+tipped\s+(\d[\d,]*)\s+tokens?/i;
+
+/** A token amount: a number, or digits as text, with or without thousands separators ("1,000"). NaN for anything else. */
+function tokenCount(v: unknown): number {
+  if (typeof v === "number") return v;
+  if (typeof v !== "string") return NaN;
+  const s = v.trim();
+  return /^\d+$/.test(s) || /^\d{1,3}(,\d{3})+$/.test(s) ? Number(s.replace(/,/g, "")) : NaN;
+}
+
+/** Whether an event is a tip by its type, whether or not its contents can be read. */
+export const isTipEvent = (ev: any): boolean => ev?.type === "tipped" || (ev?.event === "StreamEvent" && ev?.type === "Tipped");
 
 export function parseTip(ev: any): Tip | null {
   const isV2 = ev?.type === "tipped";
@@ -57,7 +68,7 @@ export function parseTip(ev: any): Tip | null {
   const fromText = typeof ev.text === "string" ? ev.text.match(TIP_TEXT) : null;
 
   const username = data.who ?? data.username ?? fromText?.[1];
-  const amount = Number(data.how_much ?? data.amount ?? fromText?.[2]);
+  const amount = tokenCount(data.how_much ?? data.amount ?? fromText?.[2]);
   const channelId = ev.channel_id ?? ev.channelId;
 
   if (!username || !channelId || !Number.isFinite(amount) || amount <= 0) return null;

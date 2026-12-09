@@ -1,5 +1,5 @@
 import { overlaySizeText } from "./types";
-import { parseChat, parseChatEdit, parsePresence, parseStreamEvent, parseTip, type Chat, type Roles } from "../joystick/events";
+import { isTipEvent, parseChat, parseChatEdit, parsePresence, parseStreamEvent, parseTip, type Chat, type Roles, type Tip } from "../joystick/events";
 import { Cooldowns, WindowLimiter } from "./safety/limits";
 import { usernameShaped, ViewerInput } from "./safety/safe-text";
 import { defaultReply, parseArgs, usage, type ReplyMode, type VerbSpec } from "./commands";
@@ -15,6 +15,13 @@ export const WHISPER_SCOPE = "chat:whisper:write";
 export const HELP_COOLDOWN = 30;
 /** Longest whisper or chat line the help reply sends at once; longer help goes out in parts. */
 const HELP_CHUNK = 400;
+/**
+ * A tip's first run has this long before a retry may pick it up. It only matters after a restart: a tip that was taken
+ * in but not finished is tried again once this has passed.
+ */
+export const TIP_FIRST_RUN_MS = 30_000;
+/** How long to wait before each retry of a tip whose handler failed. After the last one the tip is given up on. */
+export const TIP_RETRY_MS = [2_000, 10_000, 60_000, 300_000, 900_000];
 /** Each mod may run each command at most this often per minute. */
 export const MOD_COMMANDS_PER_MINUTE = 20;
 
@@ -34,6 +41,11 @@ export function createPipeline<S extends SettingsSchema>(
   log: Logger = createLogger(def.info.slug),
   metrics: Metrics = createMetrics(def.info.slug),
   onError: ErrorHook = safeErrorHook(def.onError),
+  /**
+   * Runs `fn` so that everything it writes to the database, and every chat message it queues, happens together or not
+   * at all (`createBot` supplies it). The default runs it plainly.
+   */
+  atomic: (fn: () => void) => void = (fn) => fn(),
 ) {
   const cooldowns = new Cooldowns(rt.clock);
   const channelLimit = new WindowLimiter(60_000, rt.clock);
@@ -45,7 +57,7 @@ export function createPipeline<S extends SettingsSchema>(
   const helpSpec: VerbSpec = { what: "Lists the commands", reply: "whisper", cooldown: HELP_COOLDOWN };
 
   // Counts since the last heartbeat (see `takeStats`): numbers only.
-  const blank = () => ({ gateway_errors: 0, tips: 0, tips_dup: 0, tips_test: 0, chats: 0, chats_dup: 0, chats_not_public: 0, chat_edits: 0, commands: 0, presence: 0, stream_events: 0, unknown_events: 0, handler_errors: 0 });
+  const blank = () => ({ gateway_errors: 0, tips: 0, tips_dup: 0, tips_test: 0, tips_unreadable: 0, tips_retried: 0, tips_abandoned: 0, chats: 0, chats_dup: 0, chats_not_public: 0, chat_edits: 0, commands: 0, presence: 0, stream_events: 0, unknown_events: 0, handler_errors: 0 });
   let stats = blank();
 
   // `where` is a handler name (onTip, onChat…) or a command the bot defines (never free chat text).
@@ -56,17 +68,76 @@ export function createPipeline<S extends SettingsSchema>(
     onError(e, { where, channelId });
   };
 
+  /** Handlers that returned a promise and haven't settled yet, so a shutdown can wait for them. */
+  const running = new Set<Promise<unknown>>();
+  const track = (p: Promise<unknown>) => {
+    running.add(p);
+    void p.finally(() => running.delete(p));
+  };
+
   /** Runs a bot's handler in its own span, timed. A handler that throws (now or later, if it's async) is caught here. */
   function run(where: string, channelId: string, fn: () => void | Promise<void>) {
     const started = performance.now();
     const timed = () => metrics.handler(where, (performance.now() - started) / 1000);
     try {
       const r = withSpan("bot.handler", { "bot.handler": where, "joystick.channel.id": channelId }, () => fn());
-      if (r instanceof Promise) r.then(timed, (e) => (timed(), fail(where, channelId)(e)));
+      if (r instanceof Promise) track(r.then(timed, (e) => (timed(), fail(where, channelId)(e))));
       else timed();
     } catch (e) {
       timed();
       fail(where, channelId)(e);
+    }
+  }
+
+  // ---------- tips: taken in before they're handled, and tried again if handling fails ----------
+  /** Tips whose handler is running right now, so the retry pass leaves them alone. */
+  const tipsInFlight = new Set<string>();
+
+  /**
+   * Hands a tip to the bot. A handler that doesn't return a promise runs atomically: what it wrote and the chat it
+   * queued are undone if it throws, so running it again is safe. `pendingId` is the tip's row in pending_events (a tip
+   * without an event id has none, and gets one try); `attempt` is how many times it has failed before.
+   */
+  function deliverTip(tip: Tip, pendingId: string | undefined, attempt: number) {
+    const onTip = def.onTip!;
+    const where = "onTip";
+    const started = performance.now();
+    const timed = () => metrics.handler(where, (performance.now() - started) / 1000);
+    const finished = () => void (pendingId && tipsInFlight.delete(pendingId));
+    const failed = (e: unknown) => {
+      timed();
+      finished();
+      fail(where, tip.channelId)(e);
+      if (!pendingId) return;
+      const wait = TIP_RETRY_MS[attempt];
+      const failures = rt.store.pending.failed(pendingId, e instanceof Error ? `${e.name}: ${e.message}` : String(e), wait ?? 0);
+      if (wait !== undefined) return log.warn("tip.retry_scheduled", "a tip's handler failed; it will be tried again", { channel: tip.channelId, event_id: pendingId, failures, retry_in_s: wait / 1000 });
+      // Out of retries. The row stays in pending_events, where whoever runs the bot can find it.
+      stats.tips_abandoned++;
+      metrics.abandoned("tipped");
+      log.error("tip.abandoned", "a tip's handler failed every attempt: the tip was NOT counted and is kept in pending_events", { channel: tip.channelId, event_id: pendingId, failures, amount: tip.amount });
+      onError(new Error(`a tip was given up on after ${failures} failed attempts`), { where, channelId: tip.channelId });
+    };
+    if (pendingId) tipsInFlight.add(pendingId);
+    try {
+      const r = withSpan("bot.handler", { "bot.handler": where, "joystick.channel.id": tip.channelId, ...(attempt ? { "bot.handler.attempt": attempt + 1 } : {}) }, () => {
+        let out: unknown;
+        atomic(() => {
+          out = onTip(rt.channel(tip.channelId), tip);
+          // Done in the same transaction as the handler's own writes: counted and cleared together, or neither.
+          if (!(out instanceof Promise) && pendingId) rt.store.pending.done(pendingId);
+        });
+        return out as void | Promise<void>;
+      });
+      if (r instanceof Promise) {
+        // An async handler can't be made atomic (other events run while it waits), so it must be safe to run again.
+        track(r.then(() => (timed(), pendingId && rt.store.pending.done(pendingId), finished()), failed));
+      } else {
+        timed();
+        finished();
+      }
+    } catch (e) {
+      failed(e);
     }
   }
 
@@ -297,8 +368,29 @@ export function createPipeline<S extends SettingsSchema>(
         rawTipsLogged++;
         log.info("event.shape", "tip event shape", { type: "tip", shape: describe(ev) });
       }
+      if (!tip && isTipEvent(ev)) {
+        // A tip is money: one that can't be read must be loud, not one more "unknown event".
+        stats.tips_unreadable++;
+        metrics.unreadable("tipped");
+        const channelId = ev.channel_id ?? ev.channelId;
+        log.error("tip.unreadable", "a tip event couldn't be read: the tip was NOT counted", {
+          ...(channelId != null ? { channel: String(channelId) } : {}),
+          ...(typeof ev.id === "string" ? { event_id: ev.id } : {}),
+          shape: describe(ev),
+        });
+        onError(new Error("a tip event couldn't be read"), { where: "tip", ...(channelId != null ? { channelId: String(channelId) } : {}) });
+        return;
+      }
       if (tip) {
-        if (!rt.store.seen(tip.eventId)) return void (stats.tips_dup++, metrics.duplicate("tipped"));
+        // A blocked viewer's tip is dropped like their chat, so the bot never counts or names them on stream.
+        // Bots that must still count the purchase (e.g. stock of a limited item) opt in and get `blocked: true`.
+        const blocked = !tip.test && rt.store.blocks.has(tip.channelId, tip.username);
+        const forBot: Tip = blocked ? { ...tip, blocked } : tip;
+        const deliver = !tip.test && !!def.onTip && (!blocked || !!def.receiveBlockedTips);
+        // A tip the bot will handle is stored as pending in the same step that records its id, so from here on it is
+        // either handled or still waiting: never lost between the two.
+        const fresh = deliver && tip.eventId ? rt.store.pending.accept(tip.eventId, "tipped", tip.channelId, forBot as unknown as Record<string, unknown>, TIP_FIRST_RUN_MS) : rt.store.seen(tip.eventId);
+        if (!fresh) return void (stats.tips_dup++, metrics.duplicate("tipped"));
         metrics.event("tipped");
         // A test tip moved no tokens: it never counts, it only reaches bots that show it (onTestTip).
         if (tip.test) {
@@ -308,13 +400,7 @@ export function createPipeline<S extends SettingsSchema>(
           return;
         }
         stats.tips++;
-        const onTip = def.onTip;
-        if (!onTip) return;
-        // A blocked viewer's tip is dropped like their chat, so the bot never counts or names them on stream.
-        // Bots that must still count the purchase (e.g. stock of a limited item) opt in and get `blocked: true`.
-        const blocked = rt.store.blocks.has(tip.channelId, tip.username);
-        if (blocked && !def.receiveBlockedTips) return;
-        run("onTip", tip.channelId, () => onTip(rt.channel(tip.channelId), blocked ? { ...tip, blocked } : tip));
+        if (deliver) deliverTip(forBot, tip.eventId, 0);
         return;
       }
       const chat = parseChat(ev);
@@ -360,6 +446,28 @@ export function createPipeline<S extends SettingsSchema>(
       }
       stats.unknown_events++;
       metrics.event("unknown");
+    },
+    /**
+     * Tries again the tips whose handler failed earlier (or never finished, before a restart) and whose wait is over.
+     * A running bot calls this every second.
+     */
+    retryPending() {
+      for (const row of rt.store.pending.due(TIP_RETRY_MS.length + 1)) {
+        if (tipsInFlight.has(row.id)) continue;
+        if (row.type !== "tipped" || !def.onTip) {
+          rt.store.pending.done(row.id);
+          continue;
+        }
+        stats.tips_retried++;
+        metrics.retried("tipped");
+        deliverTip(row.payload as unknown as Tip, row.id, row.attempts);
+      }
+    },
+    /** Settles when every handler that is running now has finished (a shutdown waits on this, up to a limit). */
+    idle: () => Promise.allSettled([...running]).then(() => undefined),
+    /** How many async handlers are still running. */
+    get busy() {
+      return running.size;
     },
     /** Joystick refused an action (counted for the heartbeat; the gateway logs the reason). */
     countGatewayError() {

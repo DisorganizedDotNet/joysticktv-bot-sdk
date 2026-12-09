@@ -17,6 +17,25 @@ export const seenEvents = sqliteTable("seen_events", {
   at: integer("at").notNull(),
 });
 
+/**
+ * Tips that have arrived and are not yet fully handled. A tip is written here before the bot's handler runs and removed
+ * when it finishes, so a handler that fails, or a process that stops half-way, leaves the tip here to be tried again
+ * instead of losing it. `payload` is the parsed tip (it names the viewer); rows are short-lived.
+ */
+export const pendingEvents = sqliteTable("pending_events", {
+  id: text("id").primaryKey(),
+  type: text("type").notNull(),
+  channelId: text("channel_id").notNull(),
+  payload: text("payload", { mode: "json" }).$type<Record<string, unknown>>().notNull(),
+  receivedAt: integer("received_at").notNull(),
+  /** How many times the handler has failed on it. */
+  attempts: integer("attempts").notNull().default(0),
+  /** Not before this time (ms): when it arrived plus a head start for the first run, then a growing wait per failure. */
+  nextAttemptAt: integer("next_attempt_at").notNull(),
+  /** The last failure, as `Name: message` (never viewer text: see the logging rule). */
+  lastError: text("last_error"),
+});
+
 /** Per-channel controls: the secret control-page link, pause, granted scopes and settings values. */
 export const channelSettings = sqliteTable("channel_settings", {
   channelId: text("channel_id").primaryKey(),
@@ -47,4 +66,4 @@ export const blockedUsers = sqliteTable(
   (t) => [primaryKey({ columns: [t.channelId, t.userKey] })],
 );
 
-export const sdkSchema = { installs, seenEvents, channelSettings, blockedUsers };
+export const sdkSchema = { installs, seenEvents, pendingEvents, channelSettings, blockedUsers };
