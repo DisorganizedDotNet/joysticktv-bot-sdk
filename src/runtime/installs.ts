@@ -50,6 +50,8 @@ export function createInstalls(o: InstallsOptions) {
   };
 
   /** Waiting chat is recorded in the bot's database, so a restart doesn't lose it. */
+  /** Shared by every channel's queue: when the database is busy for one of them, it is busy for all. */
+  const journalPause = { until: 0 };
   const journal: Journal = { add: (channelId, msg, at) => store.outgoing.add(channelId, msg, at), take: (row, channelId, msg, at) => store.outgoing.take(row, channelId, msg, at) };
 
   // One connection for the whole bot ("single"): every install still has a Gateway, which keeps its tokens fresh, but
@@ -236,6 +238,7 @@ export function createInstalls(o: InstallsOptions) {
     installOf.set(gw, install.id);
     const box = new Outbox((channelId, msg) => via(gw)?.action(asAction(channelId, msg)) ?? false, config.sendIntervalMs, config.sendQueueMax, log.child({ install: install.id }), metrics.dropped, {
       journal,
+      journalPause,
       ready: () => !!via(gw)?.connected,
     });
     outboxes.set(gw, box);
@@ -249,9 +252,15 @@ export function createInstalls(o: InstallsOptions) {
         log.warn("outbox.restore_failed", "couldn't read back the chat that was waiting to go out", { channel: install.channelId }, e);
       }
       byChannel.set(install.channelId, gw);
-      const scope = tokenScope(install.accessToken);
-      if (scope) store.channels.setScope(install.channelId, scope);
-      o.onStarted?.(install.channelId);
+      // Neither of these may keep the connection from starting: a gateway that is registered but never started is a
+      // channel that stays dark, and in single-connection mode it could be the one carrying the whole bot.
+      try {
+        const scope = tokenScope(install.accessToken);
+        if (scope) store.channels.setScope(install.channelId, scope);
+        o.onStarted?.(install.channelId);
+      } catch (e) {
+        log.error("install.setup_failed", "part of an install's set-up failed; its connection is started anyway", { install: install.id, channel: install.channelId }, e);
+      }
     }
     // Last, with nothing after it that can fail: a carrier that was chosen but never started would leave the whole bot
     // without a connection.

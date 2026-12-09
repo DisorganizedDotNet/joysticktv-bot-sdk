@@ -32,6 +32,11 @@ export type Journal = {
 };
 export type OutboxOptions = {
   journal?: Journal;
+  /**
+   * After the journal fails it is left alone until this time. Pass one object to every queue that writes to the same
+   * database, so one failure spares them all the wait; without it each queue keeps its own.
+   */
+  journalPause?: { until: number };
   /** Whether a message for the channel could be sent right now. A message leaves the journal only when it can. */
   ready?: (channelId: string) => boolean;
 };
@@ -61,34 +66,43 @@ export class Outbox {
     /** Told when messages are dropped without being sent. */
     private onDropped?: (reason: "stale" | "too_many_commands" | "too_many_tips", count: number) => void,
     private o: OutboxOptions = {},
-  ) {}
+  ) {
+    this.pause = o.journalPause ?? { until: 0 };
+  }
 
   private journalDown = false;
-  private journalBusyUntil = 0;
+  private pause: { until: number };
+  /** The journal just failed: leave it alone for a while, and say so the first time. */
+  private journalFailed(channelId: string, e: unknown) {
+    this.pause.until = Date.now() + JOURNAL_BUSY_MS;
+    if (!this.journalDown) this.log?.warn("outbox.journal_failed", "outgoing chat couldn't be recorded or read back: until the database answers again it waits in memory only, and is lost if the bot stops before it is sent", { channel: channelId }, e);
+    this.journalDown = true;
+  }
   /** Records a message in the journal. Not recorded (it waits in memory only) if the journal can't take it now. */
   private record(channelId: string, msg: Outgoing, at: number): number | undefined {
     if (!this.o.journal) return undefined;
     // After a failure, a few seconds without trying: a locked database makes every try wait out its whole timeout
     // with the event loop stopped, and chat matters more than its record.
-    if (Date.now() < this.journalBusyUntil) return undefined;
+    if (Date.now() < this.pause.until) return undefined;
     try {
       const row = this.o.journal.add(channelId, msg, at);
       this.journalDown = false;
       return row;
     } catch (e) {
-      this.journalBusyUntil = Date.now() + JOURNAL_BUSY_MS;
-      if (!this.journalDown) this.log?.warn("outbox.journal_failed", "outgoing chat couldn't be recorded: it waits in memory only, and is lost if the bot stops before it is sent", { channel: channelId }, e);
-      this.journalDown = true;
+      this.journalFailed(channelId, e);
       return undefined;
     }
   }
   /** A message that will never be sent: its record goes too. */
   private forget(channelId: string, item: Queued | undefined) {
     if (item?.row === undefined) return;
+    // Left behind if the journal is being left alone or fails now: the message is gone from this queue, so the row is
+    // never sent from here, and it is too old to send by the time anything reads it again. It is cleaned up then.
+    if (Date.now() < this.pause.until) return;
     try {
       this.o.journal?.take(item.row, channelId, item.msg, item.at);
-    } catch {
-      // Left behind: it is too old to send by the time anything reads it again, and is cleaned up then.
+    } catch (e) {
+      this.journalFailed(channelId, e);
     }
   }
 
@@ -170,12 +184,12 @@ export class Outbox {
       if (item.row !== undefined) {
         // The database was busy a moment ago: every try waits out its whole timeout with everything else stopped, so
         // it isn't tried again straight away.
-        if (Date.now() < this.journalBusyUntil) return this.pump(channelId, true);
+        if (Date.now() < this.pause.until) return this.pump(channelId, true);
         let mine: boolean;
         try {
           mine = this.o.journal!.take(item.row, channelId, item.msg, item.at);
-        } catch {
-          this.journalBusyUntil = Date.now() + JOURNAL_BUSY_MS;
+        } catch (e) {
+          this.journalFailed(channelId, e);
           return this.pump(channelId, true); // the database is busy: try again later
         }
         item.row = undefined;
