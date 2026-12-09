@@ -2,7 +2,7 @@
 //
 //   OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 OTEL_SERVICE_NAME=points-bot bun run examples/with-otel/bot.ts
 import { flushTelemetry } from "./telemetry"; // first: before the bot is created
-import { createBot, defineCommands } from "joysticktv-bot-sdk";
+import { createBot, defineCommands } from "@disorganizeddotnet/joysticktv-bot-sdk";
 
 const bot = createBot({
   info: { name: "Points", slug: "points", command: "points", emoji: "⭐", operatorName: "You", contactEmail: "you@example.com" },

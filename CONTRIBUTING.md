@@ -33,3 +33,13 @@ server code.
 `bun run build` writes `dist/`. Bun runs the TypeScript in `src/` directly; other tools get the built JavaScript, and
 everyone type-checks against the built declarations. `scripts/checks.sh package` packs the SDK and uses it from a
 separate project.
+
+## Releasing
+
+Versions follow [semantic versioning](https://semver.org). While the version starts with 0, a minor bump may break
+things and the changelog says so.
+
+1. In a pull request: set `version` in `package.json`, and give that version its section in `CHANGELOG.md`.
+2. After it is merged, tag that commit on `main` as `v<version>` and push the tag.
+3. The Release workflow checks that the tag matches `package.json` and is on `main`, runs the tests and the package
+   check, and publishes to GitHub Packages. A version can be published once; to fix a release, release the next one.

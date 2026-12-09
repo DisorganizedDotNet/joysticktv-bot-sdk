@@ -19,7 +19,7 @@ createBot({ schema: { scores }, migrationsFolder: `${import.meta.dir}/../drizzle
 
 They run after the SDK's and are recorded in Drizzle's own table, so neither set can make Drizzle skip the other.
 Your Drizzle Kit config should list only your own tables. To query the SDK's, import them from
-`joysticktv-bot-sdk/schema`. A bot with no tables of its own leaves `migrationsFolder` out.
+`@disorganizeddotnet/joysticktv-bot-sdk/schema`. A bot with no tables of its own leaves `migrationsFolder` out.
 
 ## A database from before the SDK had its own migrations
 

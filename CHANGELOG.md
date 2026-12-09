@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.0
 
-First version as its own package.
+First version as its own package, published to GitHub Packages as `@disorganizeddotnet/joysticktv-bot-sdk`.
 
 - Joystick: OAuth installs with token refresh, inspection and revocation; the gateway connection; one typed method per
   REST endpoint; parsers for every event Joystick sends, including ones its docs don't list (`uninstalled`,

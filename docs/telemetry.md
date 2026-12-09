@@ -19,7 +19,7 @@ On Bun, three things differ from Node:
 
 - Register a context manager yourself (`AsyncLocalStorageContextManager`), or spans won't follow work across `await`.
 - Node's automatic instrumentation does not see Bun's `fetch`, SQLite or WebSocket. The SDK creates its own spans for
-  what it does; add spans for your own work with `withSpan` from `joysticktv-bot-sdk/telemetry`.
+  what it does; add spans for your own work with `withSpan` from `@disorganizeddotnet/joysticktv-bot-sdk/telemetry`.
 - Give the bot an `onShutdown` that flushes your exporters, or the last few seconds are lost when the process stops.
 
 ## Traces
