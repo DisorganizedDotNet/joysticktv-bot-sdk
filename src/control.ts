@@ -28,8 +28,8 @@ export function controlRoutes<S extends SettingsSchema>(
   };
 
   const view = (row: ChannelRow) => ({
-    // The start of the channel's id, which every log line carries: a streamer quotes it in a bug report and the
-    // operator finds the channel with scripts/whois.sh or a log search.
+    // The start of the channel's id, which every log line carries: a streamer quotes it in a bug report, and whoever
+    // runs the bot finds the channel with a log search.
     supportCode: supportCode(row.channelId),
     bot: { name: def.info.name, emoji: def.info.emoji, slug: def.info.slug, command: def.info.command },
     channelId: row.channelId,

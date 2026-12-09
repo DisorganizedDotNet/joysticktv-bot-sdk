@@ -1,6 +1,6 @@
 import { treaty } from "@elysiajs/eden";
-import type { KitConfig } from "./config";
-import type { Bot, KitOptions } from "./create-bot";
+import type { BotConfig } from "./config";
+import type { Bot, BotOptions } from "./create-bot";
 import type { MessageKind } from "./outbox";
 import { defineCommands } from "./commands";
 
@@ -14,9 +14,9 @@ export type SentMessage = { channelId: string; kind: MessageKind; text: string; 
 
 /**
  * Builds a bot with an in-memory database, a fake clock and captured chat output, and gives helpers to feed it
- * Joystick events. `make` is the bot's factory, e.g. `(opts) => makeHypeTrain(opts)`.
+ * Joystick events. `make` is the bot's factory, e.g. `(opts) => makeMyBot(opts)`.
  */
-export function testBot<B extends Bot>(make: (opts: KitOptions) => B, opts: { config?: Partial<KitConfig> } = {}) {
+export function testBot<B extends Bot>(make: (opts: BotOptions) => B, opts: { config?: Partial<BotConfig> } = {}) {
   let now = 1_800_000_000_000;
   const clock = { now: () => now };
   const sent: SentMessage[] = [];
@@ -32,12 +32,12 @@ export function testBot<B extends Bot>(make: (opts: KitOptions) => B, opts: { co
       return new Response(JSON.stringify({ sent: true, username: body.username }), { status: 201 });
     }
     return new Response("not faked in tests", { status: 404 });
-  }) as unknown as NonNullable<KitOptions["fetch"]>;
+  }) as unknown as NonNullable<BotOptions["fetch"]>;
   const bot = make({
     clock,
     fetch: fakeFetch,
     sender: (channelId, m) => {
-      // Joystick silently drops public bot messages that link to a domain it hasn't allowed (ours included), so a bot
+      // Joystick silently drops public bot messages that link to a domain it hasn't allowed, so a bot
       // must never post one: links go out with rt.whisper. Any test that makes a bot do it fails here.
       if (m.kind !== "whisper" && /https?:\/\/|\b[\w-]+\.[\w-]+\.(?:net|com|tv)\b/i.test(m.text))
         throw new Error(`public bot message with a link (Joystick drops these): ${m.text.replace(/k=[^\s&]+/, "k=…")}`);
@@ -64,7 +64,7 @@ export function testBot<B extends Bot>(make: (opts: KitOptions) => B, opts: { co
     advance(seconds: number) {
       now += seconds * 1000;
     },
-    /** A tip in Joystick's real shape (2026-12-08): `who`, `how_much`, `tip_menu_item`, `is_test`. `test` makes it a dashboard test tip. */
+    /** A tip in the shape Joystick sends: `who`, `how_much`, `tip_menu_item`, `is_test`. `test` makes it a streamer's test tip. */
     tip(username: string, amount: number, o: { channel?: string; id?: string; message?: string; test?: boolean } = {}) {
       bot.handleEvent({
         v: 2,
@@ -75,19 +75,43 @@ export function testBot<B extends Bot>(make: (opts: KitOptions) => B, opts: { co
         data: { who: username, how_much: amount, tip_menu_item: o.message ?? null, is_test: o.test ?? false },
       });
     },
-    chat(username: string, text: string, o: { channel?: string; badges?: string[]; streamer?: string } = {}) {
+    /** A chat message. `id` is the message's id (random by default); `visibility` is "public" unless given. */
+    chat(username: string, text: string, o: { channel?: string; badges?: string[]; streamer?: string; id?: string; visibility?: string } = {}) {
       bot.handleEvent({
         v: 2,
         type: "new_message",
-        id: crypto.randomUUID(),
+        id: o.id ?? crypto.randomUUID(),
         channel_id: o.channel ?? CHANNEL,
         // Badges as Joystick's v2 events send them: an object of flags.
         data: {
           author: { username, badges: Object.fromEntries(["bot", "new", "streamer", "staff", "mod", "subscriber", "host", ...(o.badges ?? [])].map((b) => [b, (o.badges ?? []).includes(b)])) },
           streamer: { username: o.streamer ?? "Host" },
           text,
+          visibility: o.visibility ?? "public",
         },
       });
+    },
+    /** A viewer edits the message `id` to say `text` (it said `previous` before). */
+    edit(username: string, id: string, text: string, previous: string, o: { channel?: string; badges?: string[] } = {}) {
+      bot.handleEvent({
+        v: 2,
+        type: "edit_message",
+        id,
+        channel_id: o.channel ?? CHANNEL,
+        data: {
+          author: { username, badges: Object.fromEntries((o.badges ?? []).map((b) => [b, true])) },
+          streamer: { username: "Host" },
+          text,
+          visibility: "public",
+          edited: true,
+          edit_count: 1,
+          previous_text: previous,
+        },
+      });
+    },
+    /** The streamer removes the bot: Joystick's `uninstalled` event. */
+    uninstalled(o: { channel?: string } = {}) {
+      bot.handleEvent({ v: 2, type: "uninstalled", id: crypto.randomUUID(), channel_id: o.channel ?? CHANNEL, data: { username: "Host" } });
     },
     presence(username: string, joined = true, o: { channel?: string } = {}) {
       bot.handleEvent({ v: 2, type: joined ? "enter_stream" : "leave_stream", id: crypto.randomUUID(), channel_id: o.channel ?? CHANNEL, data: { username } });

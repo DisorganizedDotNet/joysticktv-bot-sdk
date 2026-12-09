@@ -10,17 +10,25 @@ or endorsed by Joystick.
 You describe a bot: its commands, its settings, its database tables and what it does on a tip or a chat message. The
 SDK does the rest:
 
-- **Installs.** Sends a streamer to Joystick to approve the bot, stores their tokens, refreshes them, and removes them
-  when the streamer revokes access.
+- **Installs.** Sends a streamer to Joystick to approve the bot, stores their tokens and refreshes them. When the
+  streamer removes the bot (Joystick's `uninstalled` event, or a token Joystick no longer accepts), the tokens are
+  deleted and your `onUninstall` runs.
 - **The gateway.** Keeps the connection to Joystick open, reconnects when it drops, and turns its events into tips,
-  chat messages, viewers arriving or leaving, and stream starts and ends.
+  chat messages, edited messages, viewers arriving or leaving, and stream starts and ends. Every other event Joystick
+  sends (follows, subscriptions, tip goals, and whatever it adds next) reaches `onStreamEvent` with its data.
 - **Commands.** Parses `!word verb arguments`, checks who may run each verb, and calls your handler. `help`, a control
   link and an overlay link are built in.
 - **Protection.** Per-viewer cooldowns, per-channel limits, blocked viewers, a pause switch, safe handling of viewer
-  text, and paced outgoing chat.
+  text, and paced outgoing chat. An event delivered twice is acted on once, and a message that isn't public is never
+  answered in public chat.
+- **Joystick's REST API.** One typed method per documented endpoint: `rt.joystick(channelId).moderation.mute(id)`,
+  `.tipMenus.list()`, `.followers()`, `.stream.update({ … })`.
 - **Streamer controls.** A settings schema and an HTTP API behind a secret link per channel, for a control page.
 - **Storage.** One SQLite file per bot, with [Drizzle](https://orm.drizzle.team) migrations.
 - **Logs.** One JSON object per line, never carrying usernames, chat text, tokens or control secrets.
+
+It is for server-side bots: Joystick's "confidential" clients, which hold a client secret. The PKCE flow for desktop
+apps isn't included.
 
 ## A bot
 

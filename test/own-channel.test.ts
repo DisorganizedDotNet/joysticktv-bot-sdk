@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { ownsEvent } from "../src/create-bot";
 
-// Joystick sends every channel's events to every one of a bot's connections (seen live: each of Hype Train's three
-// install connections received all three channels' events), so each connection must keep only its own channel's.
+// Joystick sends every channel's events to every one of a bot's connections (seen with a bot installed in three
+// channels: each connection received all three channels' events), so each connection must keep only its own channel's.
 test("a connection handles only its own channel's events", () => {
   const ev = (channel_id?: string) => ({ v: 2, type: "new_message", channel_id });
   expect(ownsEvent("aeef", ev("aeef"))).toBe(true);

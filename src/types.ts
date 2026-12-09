@@ -1,10 +1,11 @@
 import type { Elysia } from "elysia";
 import type { JoystickApi } from "./api";
-import type { KitConfig } from "./config";
+import type { BotConfig } from "./config";
 import type { ArgsOf, CommandRow, CommandSpec, Verbs } from "./commands";
-import type { Chat, Presence, Roles, StreamEvent, Tip } from "./events";
+import type { Chat, ChatEdit, Presence, Roles, StreamEvent, Tip } from "./events";
 import type { Logger } from "./log";
 import type { MessageKind } from "./outbox";
+import type { JoystickClient } from "./rest";
 import type { Clock } from "./safety/limits";
 import type { ViewerInput } from "./safety/safe-text";
 import type { SettingsSchema, SettingsValues } from "./settings";
@@ -12,20 +13,20 @@ import type { Store } from "./store";
 
 export type Role = "everyone" | "subscribers" | "mods" | "streamer";
 
-/** Who the bot is. Shared by the server and its Astro pages. */
+/** Who the bot is. Plain data, so the bot's web pages can import it too. */
 export type BotInfo = {
-  /** Display name, e.g. "Hype Train". */
+  /** Display name, e.g. "Song Queue". */
   name: string;
-  /** Short id, e.g. "hypetrain": names the bot in logs and its default database file. */
+  /** Short id, e.g. "songqueue": names the bot in logs and its default database file. */
   slug: string;
-  /** The bot's one chat word: every command is `!<command> <verb>`, e.g. "hype" → `!hype`, `!hype help`. */
+  /** The bot's one chat word: every command is `!<command> <verb>`, e.g. "song" → `!song`, `!song help`. */
   command: string;
   emoji: string;
   operatorName: string;
   contactEmail: string;
 };
 
-/** What a bot does, for its own home page and the hub site. Plain data: no server imports. */
+/** What a bot does, for its web pages. Plain data: no server imports. */
 export type BotDocs = {
   /** One line for the catalog. */
   tagline: string;
@@ -65,7 +66,7 @@ export type Sender = (channelId: string, msg: { kind: MessageKind; text: string;
 
 export type Runtime<S extends SettingsSchema> = {
   info: BotInfo;
-  config: KitConfig;
+  config: BotConfig;
   store: Store;
   clock: Clock;
   settingsFor(channelId: string): SettingsValues<S>;
@@ -73,8 +74,8 @@ export type Runtime<S extends SettingsSchema> = {
   say(channelId: string, text: string, kind?: MessageKind, to?: string, opts?: { evenIfPaused?: boolean; important?: boolean }): void;
   /**
    * Whispers `text` privately to `username` through Joystick's REST API. Use it for anything with a link: Joystick drops
-   * public bot messages that link to our domain, but delivers whispers. Resolves false without the whisper permission
-   * or if Joystick refuses.
+   * public bot messages that link to a domain it hasn't allowed, but delivers whispers. Resolves false without the
+   * whisper permission or if Joystick refuses.
    */
   whisper(channelId: string, username: string, text: string): Promise<boolean>;
   controlUrl(secret: string): string;
@@ -83,6 +84,16 @@ export type Runtime<S extends SettingsSchema> = {
    * `rt.joystickApi(channelId, "GET", "/tip-menus")`. Needs the matching OAuth scope in `scopes`.
    */
   joystickApi: JoystickApi;
+  /**
+   * Joystick's REST API for one channel, one method per endpoint: `rt.joystick(channelId).tipMenus.list()`,
+   * `.moderation.mute(chat.eventId)`, `.followers()`. Each needs its OAuth scope in `scopes`.
+   */
+  joystick(channelId: string): JoystickClient;
+  /**
+   * Removes the bot from a channel from the bot's side: ends the install at Joystick, deletes its tokens here, kills
+   * its control link and calls `onUninstall`. Resolves false if the channel has no install.
+   */
+  uninstall(channelId: string): Promise<boolean>;
   /** The channel a control-page secret belongs to; throws a 404 for an unknown secret. For bot control routes. */
   controlChannel(secret: string): string;
   /** Whether the bot is installed in this channel right now (public pages should stop serving after an uninstall). */
@@ -94,7 +105,7 @@ export type Runtime<S extends SettingsSchema> = {
    */
   liveNow(channelId: string): boolean | null;
   /**
-   * This bot's log: one JSON line each, `rt.log.info("auction.sold", "auction sold", { channel, number, amount })`.
+   * This bot's log: one JSON line each, `rt.log.info("song.queued", "song queued", { channel, position })`.
    * Shapes, counts and ids only: never a username, chat or tip text, token or control secret.
    */
   log: Logger;
@@ -111,11 +122,11 @@ export type BotDefinition<S extends SettingsSchema, V extends Verbs = Verbs> = {
   info: BotInfo;
   /** OAuth scopes requested at install. */
   scopes: string[];
-  /** The bot's own Drizzle tables (the kit adds its own). */
+  /** The bot's own Drizzle tables (the SDK adds its own). */
   schema?: Record<string, unknown>;
   /** Folder with this bot's drizzle-kit migrations. */
   migrationsFolder: string;
-  /** Folder with the bot's built Astro site. */
+  /** Folder with the bot's built static site (control page, overlay, landing page), served as it is. */
   webDist?: string;
   /**
    * The visitor's address for the per-visitor rate limit, given the request's headers and the address that opened the
@@ -139,13 +150,13 @@ export type BotDefinition<S extends SettingsSchema, V extends Verbs = Verbs> = {
   /** Tips from viewers (not blocked ones, unless `receiveBlockedTips`). Deduplicated by event id. Never a test tip. */
   onTip?(ctx: ChannelCtx<S>, tip: Tip): void;
   /**
-   * Joystick's test tips (`tip.test`), which the streamer sends from their dashboard to try their setup: no tokens
+   * Joystick's test tips (`tip.test`), which the streamer sends to try their setup: no tokens
    * moved, so they never reach onTip and must never count toward anything. A bot may show one on its overlay.
    */
   onTestTip?(ctx: ChannelCtx<S>, tip: Tip): void;
   /**
    * Joystick's stream status (checked every minute) says the channel is live or offline when the bot didn't hear a
-   * start or end event for it: the first check after the bot restarts (a deploy), a start or end event sent while it
+   * start or end event for it: the first check after the bot restarts, a start or end event sent while it
    * was down, or the first answer after a failed check. Not called when an event already said so. A bot that tracks
    * streams catches up here: live with no stream open, open one; offline with one open, end it. It must do nothing
    * when it already agrees (a restart mid-stream finds its stream still open in the database).
@@ -156,17 +167,32 @@ export type BotDefinition<S extends SettingsSchema, V extends Verbs = Verbs> = {
    * (e.g. a limited item's stock). Such a bot must not name or thank a blocked tipper.
    */
   receiveBlockedTips?: boolean;
-  /** Every chat message from a viewer (not bots, not blocked viewers), before commands run. Runs while paused. */
+  /**
+   * Every chat message from a viewer (not bots, not blocked viewers), before commands run. Runs while paused.
+   * Deduplicated by event id. Check `chat.visibility` before repeating anything in public: only "public" is ordinary chat.
+   */
   onChat?(ctx: ChannelCtx<S>, chat: Chat): void;
+  /**
+   * A viewer edited a message (`edit.eventId` is the message, `edit.previousText` what it said). Edits never run
+   * commands; a bot that keeps or shows viewer text can follow them here. Not bots, not blocked viewers.
+   */
+  onChatEdit?(ctx: ChannelCtx<S>, edit: ChatEdit): void;
   /** Chat from bot accounts. It never reaches commands or onChat; this only lets a bot know which accounts are bots. */
   onBotChat?(ctx: ChannelCtx<S>, chat: Chat): void;
   /** Viewers entering or leaving the stream (needs the "View user presence" permission). */
   onPresence?(ctx: ChannelCtx<S>, presence: Presence): void;
-  /** Follows, subscriptions, stream start/end and other stream events (deduplicated by event id). */
+  /**
+   * Follows, subscriptions, stream start and end, tip goals and every other event Joystick sends (deduplicated by
+   * event id). New types arrive here as Joystick adds them: ignore the ones you don't know. `eventData` types the
+   * payload of the known ones.
+   */
   onStreamEvent?(ctx: ChannelCtx<S>, ev: StreamEvent): void;
   /** Runs once a second. */
   onTick?(): void;
-  /** The streamer revoked access: the install's tokens are already deleted. Forget or hide the channel's data. */
+  /**
+   * The bot was removed from the channel (Joystick's `uninstalled` event, a revoked token, or `rt.uninstall`): the
+   * install's tokens are already deleted. Forget or hide the channel's data.
+   */
   onUninstall?(channelId: string): void;
   /** Extra API routes (overlay data, etc.). */
   routes?(rt: Runtime<S>): AnyElysia;

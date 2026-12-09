@@ -26,7 +26,7 @@ const SPACED_DOT_PATH = new RegExp(
   `\\s+\\.\\s*(?=[a-z]{2,24}\\/)|\\s+d[o0]t\\s+(?=(?:${STRICT_TLDS}|${WORD_TLDS})\\/)`,
   "gi",
 );
-// Lowercase only, settled: after ". " a capitalised word is a new sentence ("Question for chat. Top/bottom?"), so
+// Lowercase only: after ". " a capitalised word is a new sentence ("Question for chat. Top/bottom?"), so
 // "discord. GG/abcdefg" in capitals is accepted as a miss rather than eating ordinary sentences.
 const SPACED_DOT_PATH_LOWER = new RegExp(`\\.\\s+(?=(?:${STRICT_TLDS}|${WORD_TLDS})\\/[\\w-]{5,})`, "g");
 // "onlyfans. com", "evil,com", "onlyfans. Com/jane": "com"/"onlyfans" after ". " or "," — lowercase, or any case
@@ -52,7 +52,7 @@ const MENTION = /@[\w.-]+/g;
 const SPACED_LETTERS = /(?<![\p{L}\p{N}])[\p{L}\p{N}](?:[\s._*+~|\/\\,'"`:;-]{1,6}[\p{L}\p{N}](?![\p{L}\p{N}])){2,}/gu;
 
 /**
- * Text the streamer or a mod typed (a moment title, their own dare): like safeText, but bare word-like domains
+ * Text the streamer or a mod typed (a title, a greeting): like safeText, but bare word-like domains
  * ("jane.live", "discord.gg") count as links too.
  */
 export function streamerText(input: string, max = MAX_LENGTH): string {

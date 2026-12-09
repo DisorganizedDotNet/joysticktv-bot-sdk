@@ -1,26 +1,27 @@
 import { Elysia, NotFoundError, t } from "elysia";
 import { createJoystickApi, JoystickApiError } from "./api";
-import { loadConfig, type KitConfig } from "./config";
+import { loadConfig, type BotConfig } from "./config";
 import { CONTROL_HEADER, CONTROL_PATH, controlRoutes } from "./control";
 import { chatSafe } from "./safety/safe-text";
 import { openDb } from "./db";
 import { createLogger, type Logger, type LogSink } from "./log";
 import { createOAuth, Gateway, REFRESH_EARLY_MS, type Fetch } from "./joystick";
+import { joystickClient } from "./rest";
 import { createPipeline, HELP_COOLDOWN } from "./pipeline";
 import type { VerbSpec, Verbs } from "./commands";
 import { systemClock, WindowLimiter, type Clock } from "./safety/limits";
-import { kitSettings, resolveSettings, type SettingsSchema, type SettingsValues } from "./settings";
+import { builtInSettings, resolveSettings, type SettingsSchema, type SettingsValues } from "./settings";
 import { staticSite } from "./static";
-import { liveChange, parseStreamEvent } from "./events";
+import { liveChange, parseStreamEvent, parseUninstall } from "./events";
 import { createStore, tokenScope, type Install } from "./store";
 import type { BotDefinition, ChannelCtx, Runtime, Sender } from "./types";
 
-/** Identifies this build for clients: the deployed git commit, or a random id per start when there is none. */
+/** Identifies this build for clients: the GIT_COMMIT it was built from when that's set, else a random id per start. */
 const BUILD = process.env.GIT_COMMIT && process.env.GIT_COMMIT !== "unknown" ? process.env.GIT_COMMIT : crypto.randomUUID().slice(0, 8);
 
-export type KitOptions = {
+export type BotOptions = {
   /** Overrides for tests: in-memory db, fake clock, captured messages. */
-  config?: Partial<KitConfig>;
+  config?: Partial<BotConfig>;
   clock?: Clock;
   sender?: Sender;
   /** Replaces `fetch` for Joystick's OAuth and REST calls (tests). */
@@ -61,7 +62,7 @@ function checkCommands(def: BotDefinition<any, any>) {
   if (!!def.overlayUrl !== !!def.overlaySize) throw new Error(`${def.info.slug}: overlayUrl needs overlaySize (and only then)`);
 }
 
-export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs>(def: BotDefinition<S, V>, opts: KitOptions = {}) {
+export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs>(def: BotDefinition<S, V>, opts: BotOptions = {}) {
   checkCommands(def);
   const config = { ...loadConfig({ dbPath: `${def.info.slug}.sqlite` }), ...opts.config };
   const clock = opts.clock ?? systemClock;
@@ -73,9 +74,9 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
 
   const botSchema = (def.settings ?? {}) as S;
   const cooldowns = cooldownSettings(def);
-  const fullSchema: SettingsSchema = { ...kitSettings, ...cooldowns, ...botSchema };
+  const fullSchema: SettingsSchema = { ...builtInSettings, ...cooldowns, ...botSchema };
   const groups: Record<string, string> = {};
-  for (const k of Object.keys(kitSettings)) groups[k] = k === "modsGetControlLink" ? "Control link" : "Spam protection";
+  for (const k of Object.keys(builtInSettings)) groups[k] = k === "modsGetControlLink" ? "Control link" : "Spam protection";
   for (const k of Object.keys(cooldowns)) groups[k] = "Command cooldowns";
 
   // ---------- sending ----------
@@ -127,7 +128,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     if (changed) log.info("live.status", now ? "live" : "offline", { channel: channelId });
     live.set(channelId, now);
     // Joystick's status says something the bot didn't hear as an event: the first answer after a restart or a
-    // deploy, or a start or end event missed while the bot was down. The bot catches up (see onLiveStatus).
+    // new build, or a start or end event missed while the bot was down. The bot catches up (see onLiveStatus).
     if (changed && rt.isInstalled(channelId)) pipeline.liveStatus(channelId, now);
   }
   async function checkLive(channelId: string) {
@@ -141,10 +142,29 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       // Unknown, not guessed: bots fall back to their own judgment until Joystick answers again.
       live.delete(channelId);
       log.warn("live.check_failed", "stream status check failed", { channel: channelId, detail: e instanceof Error ? e.message.slice(0, 200) : "error" });
+      if (e instanceof JoystickApiError && /not been installed/i.test(e.body)) await confirmUninstalled(channelId);
     } finally {
       checkingLive.delete(channelId);
     }
   }
+  // Joystick says "This bot has not been installed" when the streamer removed the bot and the `uninstalled` event was
+  // missed (the bot was down). That wording isn't documented, so it only prompts a question: Joystick's token
+  // introspection is, and the install is removed only if it says the token is dead.
+  const uninstallAsked = new Map<string, number>();
+  async function confirmUninstalled(channelId: string) {
+    const install = store.installs.byChannel(channelId);
+    if (!install || Date.now() - (uninstallAsked.get(channelId) ?? 0) < 10 * 60_000) return;
+    uninstallAsked.set(channelId, Date.now());
+    try {
+      // Both of its tokens must be dead: an access token alone can simply have expired.
+      const [access, refresh] = await Promise.all([oauth.introspect(install.accessToken), oauth.introspect(install.refreshToken)]);
+      if (access.active || refresh.active) return;
+    } catch (e) {
+      return log.warn("install.introspect_failed", "couldn't ask Joystick whether the install is still valid", { channel: channelId }, e);
+    }
+    removeInstalls(channelId, "token no longer valid");
+  }
+
   const checkAllLive = () => {
     for (const channelId of byChannel.keys()) void checkLive(channelId);
   };
@@ -170,8 +190,21 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       sender(channelId, { kind, text: chatSafe(text), to, ...(opts?.important ? { important: true } : {}) });
     },
     joystickApi: createJoystickApi({ fetch: fetchImpl, token: channelToken }),
+    joystick: (channelId) => joystickClient(rt.joystickApi, channelId, (data) => byChannel.get(channelId)?.action(data) ?? false),
+    async uninstall(channelId) {
+      const install = store.installs.byChannel(channelId);
+      if (!install) return false;
+      try {
+        await oauth.revoke(install.refreshToken);
+      } catch (e) {
+        // The tokens are deleted here either way: without them the bot can't act for the channel again.
+        log.warn("install.revoke_failed", "couldn't end the install at Joystick", { channel: channelId }, e);
+      }
+      removeInstalls(channelId, "uninstalled by the bot");
+      return true;
+    },
     async whisper(channelId, username, text) {
-      // Through the REST API: Joystick refuses public bot messages with links to our domain, but delivers whispers.
+      // Through the REST API: Joystick refuses public bot messages that link to a domain it hasn't allowed, but delivers whispers.
       if (!store.channels.find(channelId)?.scope?.split(/\s+/).includes("chat:whisper:write")) return false;
       try {
         await rt.joystickApi(channelId, "POST", "/chat/whispers", { username, text: chatSafe(text) });
@@ -195,8 +228,30 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
   };
 
   const pipeline = createPipeline(def, rt, log);
+  /**
+   * The bot no longer has this channel: stop its connections, delete its tokens (as a privacy policy will promise),
+   * then let the bot forget or hide its data.
+   */
+  function removeInstalls(channelId: string, why: string) {
+    const rows = store.installs.all().filter((i) => i.channelId === channelId);
+    if (!rows.length) return;
+    for (const i of rows) {
+      gateways.get(i.id)?.stop();
+      gateways.delete(i.id);
+      store.installs.remove(i.id);
+    }
+    byChannel.delete(channelId);
+    live.delete(channelId);
+    uninstallAsked.delete(channelId);
+    log.info("install.removed", `install removed: ${why}`, { channel: channelId, installs: rows.map((i) => i.id).join(",") });
+    uninstalled(channelId);
+  }
+
   /** Every event, from the gateway or a test: a stream start or end updates the channel's live status first. */
   function handleEvent(ev: any) {
+    // The streamer removed the bot. Joystick sends this on the connection that is about to stop working.
+    const gone = parseUninstall(ev);
+    if (gone) return removeInstalls(gone.channelId, "Joystick sent uninstalled");
     const se = parseStreamEvent(ev);
     const change = se ? liveChange(se.type) : undefined;
     if (se && change !== undefined) live.set(se.channelId, change);
@@ -240,6 +295,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
         if (install.channelId && !store.installs.byChannel(install.channelId)) uninstalled(install.channelId);
       },
       onScope: (scope) => install.channelId && store.channels.setScope(install.channelId, scope),
+      onError: () => pipeline.countGatewayError(),
     });
     gateways.set(install.id, gw);
     if (install.channelId) {
@@ -275,7 +331,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       return "Internal error";
     })
     // Control pages call /api/control/~/... and send the secret in a header, so it's never in a logged URL.
-    // Swap it in before any control route (kit or bot) reads `params.secret`.
+    // Swap it in before any control route (built-in or the bot's own) reads `params.secret`.
     .onTransform({ as: "global" }, ({ params, headers }) => {
       const p = params as Record<string, string> | undefined;
       if (p?.secret === CONTROL_PATH) p.secret = headers[CONTROL_HEADER] ?? "";
@@ -284,12 +340,14 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       const path = new URL(request.url).pathname;
       // Every request is rate limited per IP except built site files (scripts, styles, images), so pages that
       // do work per request (e.g. a public card or year page) can't be hammered either.
-      // Only real asset locations are exempt (/_astro/* and top-level files like /favicon.svg), never "/y/x.css".
+      // Only real asset locations are exempt (the site's hashed-asset folder /_astro/ and top-level files like
+      // /favicon.svg), never "/y/x.css".
       if (path === "/health" || path.startsWith("/_astro/") || /^\/[^/]+\.(?:js|css|png|jpe?g|gif|svg|webp|ico|woff2?|txt|webmanifest)$/i.test(path)) return;
       if (!apiLimiter.allow(clientIp(request, server), config.apiRequestsPerMinute))
         return new Response("Too many requests", { status: 429, headers: { "retry-after": "60" } });
     })
-    // `build` changes with every deploy (the git commit, or a per-start id when unknown): overlays reload on a change.
+    // `build` changes with every new build (the git commit, or a per-start id when unknown), so an open overlay can
+    // notice the bot was updated and reload itself.
     .get("/health", () => ({ ok: true, bot: def.info.slug, channels: gateways.size, build: BUILD }))
     .get("/install", ({ redirect }) => redirect(oauth.authorizeUrl(crypto.randomUUID())))
     .get(
@@ -298,7 +356,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
         if (query.error) return redirect(`/installed#error=${encodeURIComponent(query.error)}`);
         if (!query.code) return redirect("/");
         // `state` isn't checked: installs started from Joystick's own install button arrive with an empty or unknown
-        // state. That's safe here: a code is only useful with our client secret, and redeeming someone else's code
+        // state. That's safe here: a code is only useful with this bot's client secret, and redeeming someone else's code
         // only installs the bot on *their* channel, revealing nothing to whoever sent the link.
         try {
           const tokens = await oauth.exchangeCode(query.code);
@@ -431,8 +489,8 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       heartbeatTimer = setInterval(heartbeat, HEARTBEAT_MS);
       liveTimer = setInterval(checkAllLive, LIVE_CHECK_MS);
       checkAllLive();
-      // Docker stops a container with SIGTERM and kills it 10 seconds later. Shutting down at once keeps a deploy's gap
-      // down to the new container's start-up instead of that 10-second wait.
+      // Process managers and container runtimes stop a process with SIGTERM and kill it some seconds later. Shutting
+      // down at once keeps a restart's gap down to the new process's start-up instead of that wait.
       process.once("SIGTERM", () => void bot.shutdown("SIGTERM"));
       process.once("SIGINT", () => void bot.shutdown("SIGINT"));
       // Log-only: says how the process ended (a crash shows its exit code). It doesn't change how or when it exits.
@@ -452,7 +510,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       if (app.server) void app.stop().catch(() => {});
     },
     /**
-     * A clean exit for a deploy or restart: chat messages already queued (a level-up, a reply) get up to `drainMs` to go
+     * A clean exit for a restart: chat messages already queued (a level-up, a reply) get up to `drainMs` to go
      * out, then the Joystick connections, the web server and the database close (which also folds SQLite's write-ahead
      * log back into the file), and the process exits.
      */

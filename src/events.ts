@@ -1,10 +1,12 @@
-// Joystick gateway events → the two shapes bots care about. Handles the v2 envelope and falls back to legacy v1.
+// Joystick gateway events, parsed into the shapes bots work with. Handles the v2 envelope and falls back to legacy v1.
+// Field names here come from Joystick's developer docs and from real events; where the two differ, both are accepted.
 
 export type Roles = { streamer: boolean; mod: boolean; subscriber: boolean; bot: boolean };
 /**
  * `message` is the tipper's text: what they typed after `!tip <amount>`, or the tip menu item they picked.
- * A real tip-menu purchase (2026-12-08) carried the item's title in `data.tip_menu_item`, next to `who`, `how_much` and
- * `is_test`. Where a typed message goes is still unconfirmed, so other names are checked too, skipping blank ones.
+ * A tip-menu purchase carries the item's title in `data.tip_menu_item`, next to `who`, `how_much` and `is_test`; a plain
+ * tip sends it null. Joystick doesn't document where a typed message goes, so other likely names are checked too,
+ * skipping blank ones.
  */
 export type Tip = {
   eventId?: string;
@@ -14,11 +16,26 @@ export type Tip = {
   message?: string;
   /** Set when the tipper is on the channel's block list (only bots with `receiveBlockedTips` ever see these). */
   blocked?: boolean;
-  /** Joystick's test tip (`data.is_test`), sent from the streamer's dashboard: no tokens moved. Only `onTestTip` sees these. */
+  /** Joystick's test tip (`data.is_test`), which a streamer sends to try their setup: no tokens moved. Only `onTestTip` sees these. */
   test?: true;
 };
-/** `streamer` is the channel owner's username when Joystick sends it (v2 messages do), so bots can name the channel. */
-export type Chat = { eventId?: string; channelId: string; username: string; text: string; roles: Roles; streamer?: string };
+/**
+ * A chat message. `eventId` is the message's id: pass it to the moderation calls (delete, mute, ban).
+ * `streamer` is the channel owner's username when Joystick sends it (v2 messages do), so bots can name the channel.
+ * `visibility` is Joystick's own value; "public" is ordinary chat (and the default when Joystick sends none). A bot must
+ * not answer anything else in public chat.
+ */
+export type Chat = {
+  eventId?: string;
+  channelId: string;
+  username: string;
+  text: string;
+  roles: Roles;
+  streamer?: string;
+  visibility: string;
+};
+/** A viewer edited a message they already sent (`eventId` is the original message's id). Never runs a command. */
+export type ChatEdit = Chat & { previousText?: string; editCount?: number };
 
 const parseJson = (s: unknown): any => {
   if (typeof s !== "string") return s && typeof s === "object" ? s : {};
@@ -65,27 +82,31 @@ const badgeNames = (badges: unknown): string[] =>
           .map(([name]) => name.toLowerCase())
       : [];
 
+/** A v2 chat payload (`new_message` and `edit_message` share one shape). */
+function chatFromV2(ev: any): Chat | null {
+  const { author, streamer, text, subscription } = ev.data;
+  if (!author?.username || typeof text !== "string" || ev.channel_id == null) return null;
+  const badges = badgeNames(author.badges);
+  const streamerName = streamer?.username ? String(streamer.username).toLowerCase() : "";
+  const isStreamer = badges.includes("streamer") || streamerName === String(author.username).toLowerCase();
+  return {
+    eventId: ev.id ?? undefined,
+    channelId: String(ev.channel_id),
+    username: String(author.username),
+    text,
+    roles: {
+      streamer: isStreamer,
+      mod: isStreamer || badges.includes("mod") || badges.includes("moderator"),
+      subscriber: badges.includes("subscriber") || !!subscription,
+      bot: badges.includes("bot") || !!author.isBot,
+    },
+    ...(streamer?.username ? { streamer: String(streamer.username) } : isStreamer ? { streamer: String(author.username) } : {}),
+    visibility: typeof ev.data.visibility === "string" && ev.data.visibility ? ev.data.visibility.toLowerCase() : "public",
+  };
+}
+
 export function parseChat(ev: any): Chat | null {
-  if (ev?.type === "new_message" && ev.data) {
-    const { author, streamer, text, subscription } = ev.data;
-    if (!author?.username || typeof text !== "string" || ev.channel_id == null) return null;
-    const badges = badgeNames(author.badges);
-    const streamerName = streamer?.username ? String(streamer.username).toLowerCase() : "";
-    const isStreamer = badges.includes("streamer") || streamerName === String(author.username).toLowerCase();
-    return {
-      eventId: ev.id ?? undefined,
-      channelId: String(ev.channel_id),
-      username: String(author.username),
-      text,
-      roles: {
-        streamer: isStreamer,
-        mod: isStreamer || badges.includes("mod") || badges.includes("moderator"),
-        subscriber: badges.includes("subscriber") || !!subscription,
-        bot: badges.includes("bot") || !!author.isBot,
-      },
-      ...(streamer?.username ? { streamer: String(streamer.username) } : isStreamer ? { streamer: String(author.username) } : {}),
-    };
-  }
+  if (ev?.type === "new_message" && ev.data) return chatFromV2(ev);
   if (ev?.event === "ChatMessage" && ev.author?.username && typeof ev.text === "string" && (ev.channelId ?? ev.channel_id) != null) {
     const a = ev.author;
     const isStreamer = !!a.isStreamer;
@@ -100,14 +121,34 @@ export function parseChat(ev: any): Chat | null {
         subscriber: !!a.isSubscriber,
         bot: !!a.isBot,
       },
+      visibility: "public",
     };
   }
   return null;
 }
 
+/** `edit_message`: the same shape as a new message, plus what it said before. Not in Joystick's docs; seen in real events. */
+export function parseChatEdit(ev: any): ChatEdit | null {
+  if (ev?.type !== "edit_message" || !ev.data) return null;
+  const chat = chatFromV2(ev);
+  if (!chat) return null;
+  const { previous_text, edit_count } = ev.data;
+  return {
+    ...chat,
+    ...(typeof previous_text === "string" ? { previousText: previous_text } : {}),
+    ...(typeof edit_count === "number" ? { editCount: edit_count } : {}),
+  };
+}
+
+/** `uninstalled`: the streamer removed the bot. Not in Joystick's docs; seen in real events. */
+export function parseUninstall(ev: any): { eventId?: string; channelId: string } | null {
+  if (ev?.type !== "uninstalled" || ev.channel_id == null) return null;
+  return { eventId: ev.id ?? undefined, channelId: String(ev.channel_id) };
+}
+
 // ---------- Presence and other stream events ----------
-// Payloads beyond `enter_stream`/`leave_stream` { username } aren't documented; the kit logs the first few raw
-// events of each type so bots can be adjusted once real ones are seen.
+// Joystick documents only `enter_stream`/`leave_stream` { username }. The first few events of every other type are
+// logged by shape (field names and value types, never values), so a new or changed event shows up in the logs.
 
 export type Presence = { eventId?: string; channelId: string; username: string; joined: boolean };
 
@@ -122,29 +163,57 @@ export function parsePresence(ev: any): Presence | null {
 }
 
 /**
- * Joystick's own names, seen in real events (2026-12-08): `started` when a stream goes live; `stream_ending`, then
- * `ended` about a minute and a half later, when it stops. Each carries the streamer's name in `data.who`.
+ * Stream start and end, by Joystick's exact names. Real events use `started` when a stream goes live and
+ * `stream_ending`, then `ended` about a minute and a half later, when it stops; Joystick's docs name the start
+ * `stream_started`, so that (and `stream_ended`) is accepted too. Each carries the streamer's name in `data.who`.
+ * Only these names count: a new event that merely has "stream", "live" or "end" in its name says nothing about
+ * whether the channel is live.
  */
-const START_NAMES = new Set(["started", "went_live", "go_live"]);
-const END_NAMES = new Set(["ended", "went_offline", "go_offline"]);
+const START_NAMES = new Set(["started", "stream_started"]);
+const END_NAMES = new Set(["stream_ending", "ended", "stream_ended"]);
 
-/**
- * What a stream event says about the channel being live: true for a start, false for an end, undefined for anything
- * else. Joystick's names are matched exactly (START_NAMES, END_NAMES); names with "stream" in them ("stream_ending",
- * "livestream_ended") loosely, end first ("livestream_ended" contains both words). Every bot reads stream starts and
- * ends through this (isStreamStart, isStreamEnd), so a name Joystick adds is taught here once.
- */
+/** What a stream event says about the channel being live: true for a start, false for an end, undefined otherwise. */
 export function liveChange(type: string): boolean | undefined {
   const t = type.toLowerCase();
-  if (/stream/.test(t) ? /(end|stop|offline|over|finish)/.test(t) : END_NAMES.has(t)) return false;
-  if (/stream/.test(t) ? /(start|began|begin|online|live)/.test(t) : START_NAMES.has(t)) return true;
+  if (END_NAMES.has(t)) return false;
+  if (START_NAMES.has(t)) return true;
   return undefined;
 }
-/** A stream started (Joystick sends `started`). An end (`stream_ending`, then `ended`) can come twice: handle it once. */
+/** A stream started. An end (`stream_ending`, then `ended`) arrives twice: handle it once. */
 export const isStreamStart = (type: string) => liveChange(type) === true;
 export const isStreamEnd = (type: string) => liveChange(type) === false;
 
-/** Any other stream event: followed, subscribed, started, stream_ending, ended, wheel_spin_claimed, ... */
+/**
+ * The payloads of stream events as real events carried them (`who` and the other username fields are Joystick
+ * usernames). Joystick documents none of these fields, so read them defensively: `eventData` gives the payload typed,
+ * and every field may still be missing.
+ */
+export type StreamEventData = {
+  started: { who: string };
+  stream_ending: { who: string };
+  ended: { who: string };
+  followed: { who: string };
+  follower_count_updated: { number_of_followers: number };
+  viewer_count_updated: { number_of_viewers: number };
+  tip_goal_increased: { amount: number; by_user: string; current: number; previous: number };
+  milestone_completed: { who: string; title: string; amount: number };
+  tip_menu_item_locked: { title: string; amount: number };
+  dropin_stream: { origin: string; number_of_viewers: number; destination_username: string };
+  device_connected: Record<string, never>;
+  device_disconnected: Record<string, never>;
+  device_settings_updated: { levels: Record<string, unknown>; special: Record<string, unknown> };
+};
+
+/** The event's payload typed for `type`, or null when the event is some other type. */
+export function eventData<T extends keyof StreamEventData>(ev: StreamEvent, type: T): Partial<StreamEventData[T]> | null {
+  return ev.type === type ? (ev.data as Partial<StreamEventData[T]>) : null;
+}
+
+/**
+ * Any other stream event: followed, subscribed, started, stream_ending, ended, wheel_spin_claimed, tip_goal_increased…
+ * Joystick adds types over time, so every type it sends arrives here with its raw `data`. `username` is whoever the
+ * event is about, when it names someone.
+ */
 export type StreamEvent = { type: string; eventId?: string; channelId: string; username?: string; data: Record<string, any>; text?: string };
 
 const snake = (t: unknown) =>
@@ -152,7 +221,7 @@ const snake = (t: unknown) =>
     .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
     .toLowerCase();
 
-const HANDLED = new Set(["new_message", "tipped", "enter_stream", "leave_stream", "ping", "welcome", "confirm_subscription", "reject_subscription", "disconnect"]);
+const HANDLED = new Set(["new_message", "edit_message", "tipped", "enter_stream", "leave_stream", "uninstalled", "ping", "welcome", "confirm_subscription", "reject_subscription", "disconnect"]);
 
 export function parseStreamEvent(ev: any): StreamEvent | null {
   const legacy = ev?.event === "StreamEvent";
@@ -162,6 +231,6 @@ export function parseStreamEvent(ev: any): StreamEvent | null {
   if (!channelId) return null;
   const data = (legacy ? parseJson(ev.metadata) : ev.data) ?? {};
   const fromText = typeof ev.text === "string" && /^(followed|subscribed|gifted_subscriptions)$/.test(type) ? ev.text.split(/\s+/)[0] : undefined;
-  const username = data.who ?? data.username ?? data.follower ?? data.subscriber ?? fromText;
+  const username = data.who ?? data.username ?? data.by_user ?? data.follower ?? data.subscriber ?? fromText;
   return { type, eventId: ev.id ?? undefined, channelId: String(channelId), username: username ? String(username) : undefined, data, text: ev.text };
 }

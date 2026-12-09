@@ -23,4 +23,4 @@ export function loadConfig(defaults: { dbPath: string }) {
   };
 }
 
-export type KitConfig = ReturnType<typeof loadConfig>;
+export type BotConfig = ReturnType<typeof loadConfig>;

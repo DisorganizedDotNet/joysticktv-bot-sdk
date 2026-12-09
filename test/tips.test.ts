@@ -1,7 +1,7 @@
-// Tips in Joystick's real shape: a tip-menu purchase logged on 2026-12-08 was
+// Tips in Joystick's real shape: a tip-menu purchase is
 // { type: "tipped", text, data: { who, how_much, tip_menu_item, is_test } }.
 import { expect, test } from "bun:test";
-import { createBot, parseTip, type KitOptions, type Tip } from "../src";
+import { createBot, parseTip, type BotOptions, type Tip } from "../src";
 import { minimalCommands, testBot } from "../src/testing";
 
 const MIGRATIONS = new URL("./migrations", import.meta.url).pathname;
@@ -24,7 +24,7 @@ test("a blank tip_menu_item doesn't hide a message in another field", () => {
   expect(parseTip(tipped({ who: "Kat", how_much: 50, tip_menu_item: "", is_test: false }))?.message).toBeUndefined();
 });
 
-test("is_test marks a dashboard test tip; anything but true is a real one", () => {
+test("is_test marks a streamer's test tip; anything but true is a real one", () => {
   expect(parseTip(tipped({ who: "Host", how_much: 1, tip_menu_item: "Hydrate!", is_test: true }))?.test).toBe(true);
   expect(parseTip(tipped({ who: "Kat", how_much: 1, is_test: false }))).not.toHaveProperty("test");
   expect(parseTip(tipped({ who: "Kat", how_much: 1, is_test: "true" }))).not.toHaveProperty("test");
@@ -32,7 +32,7 @@ test("is_test marks a dashboard test tip; anything but true is a real one", () =
 });
 
 function makeTipper(withTestTips: boolean) {
-  return (opts: KitOptions) => {
+  return (opts: BotOptions) => {
     const real: Tip[] = [];
     const tests: Tip[] = [];
     const bot = createBot(

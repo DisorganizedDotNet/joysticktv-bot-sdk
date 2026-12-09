@@ -1,12 +1,12 @@
 // Telling whose channel a log line or bug report is about: each channel's streamer username (from chat) is saved, and
 // the control page shows a support code (the start of the channel id every log line carries).
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { createBot, defineCommands, type KitOptions } from "../src";
+import { createBot, defineCommands, type BotOptions } from "../src";
 import { testBot } from "../src/testing";
 
 const MIGRATIONS = new URL("./migrations", import.meta.url).pathname;
 
-const makeBot = (opts: KitOptions) =>
+const makeBot = (opts: BotOptions) =>
   createBot(
     {
       info: { name: "Who", slug: "who", command: "who", emoji: "🔎", operatorName: "Test", contactEmail: "" },

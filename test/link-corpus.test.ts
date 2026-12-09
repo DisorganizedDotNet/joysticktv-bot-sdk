@@ -1,6 +1,6 @@
-// Every link and mention case the adversarial audits raised against the viewer-text cleaner, in both directions, so a
+// Every link and mention case found to trip the viewer-text cleaner, in both directions, so a
 // change that fixes one can't quietly break another. Add to these lists; don't delete from them.
-// (Words aren't filtered by the kit: viewer text has already passed Joystick's chat filter before a bot sees it.)
+// (Words aren't filtered here: viewer text has already passed Joystick's chat filter before a bot sees it.)
 import { describe, expect, test } from "bun:test";
 import { hasLink, safeText } from "../src";
 
@@ -23,7 +23,7 @@ const MUST_KEEP_TEXT = [
   "Hi im new. they/them btw", "on my way. idk/maybe", "Thanks. ur/my fav", "Night. ttyl/gn", "brb. food/drink run",
   "Good game. GG/WP everyone", "Hi I'm new. it/its", "she/her. it/its pls", "Good game. Win/lose", "GG. EU/NA", "Hi. Me/you",
   "Hi. DE/EN stream", "Good game. gg/wp",
-  // after ". " a capitalised word is a new sentence (settled: "discord. GG/abcdefg" in capitals is an accepted miss)
+  // after ". " a capitalised word is a new sentence ("discord. GG/abcdefg" in capitals is an accepted miss)
   "Question for chat. Top/bottom?", "Thanks. Online/offline", "Hello from London. UK/Europe here", "Good game. Fun/games",
 ];
 

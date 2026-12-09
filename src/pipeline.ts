@@ -1,5 +1,5 @@
 import { overlaySizeText } from "./types";
-import { parseChat, parsePresence, parseStreamEvent, parseTip, type Chat, type Roles } from "./events";
+import { parseChat, parseChatEdit, parsePresence, parseStreamEvent, parseTip, type Chat, type Roles } from "./events";
 import { Cooldowns, WindowLimiter } from "./safety/limits";
 import { usernameShaped, ViewerInput } from "./safety/safe-text";
 import { defaultReply, parseArgs, usage, type ReplyMode, type VerbSpec } from "./commands";
@@ -23,7 +23,7 @@ const hasRole = (roles: Roles, who: Role) =>
 
 /**
  * Turns gateway events into bot calls, applying every protection in order:
- * drop bots → dedupe tips → blocked → paused → role → viewer cooldown → channel limit → channel cooldown → handler.
+ * dedupe by event id → drop bots → blocked → paused → role → viewer cooldown → channel limit → channel cooldown → handler.
  */
 export function createPipeline<S extends SettingsSchema>(def: BotDefinition<S, any>, rt: Runtime<S>, log: Logger = createLogger(def.info.slug)) {
   const cooldowns = new Cooldowns(rt.clock);
@@ -35,8 +35,8 @@ export function createPipeline<S extends SettingsSchema>(def: BotDefinition<S, a
   const handlers = def.handlers as Record<string, (ctx: any, args: any) => void | Promise<void>>;
   const helpSpec: VerbSpec = { what: "Lists the commands", reply: "whisper", cooldown: HELP_COOLDOWN };
 
-  // Counts since the last heartbeat (see `takeStats`): numbers only, for the log store's traffic and error panels.
-  const blank = () => ({ tips: 0, tips_dup: 0, tips_test: 0, chats: 0, commands: 0, presence: 0, stream_events: 0, unknown_events: 0, handler_errors: 0 });
+  // Counts since the last heartbeat (see `takeStats`): numbers only.
+  const blank = () => ({ gateway_errors: 0, tips: 0, tips_dup: 0, tips_test: 0, chats: 0, chats_dup: 0, chats_not_public: 0, chat_edits: 0, commands: 0, presence: 0, stream_events: 0, unknown_events: 0, handler_errors: 0 });
   let stats = blank();
 
   // `where` is a handler name (onTip, onChat…) or a command the bot defines (never free chat text).
@@ -63,12 +63,14 @@ export function createPipeline<S extends SettingsSchema>(def: BotDefinition<S, a
         (rt.settingsFor(chat.channelId) as Record<string, unknown>).modsGetControlLink === true);
     // One line per use (no names, never the link), so a missing whisper can be traced in the logs.
     const note = (step: string) => log.info("control.command", step, { channel: chat.channelId });
+    const said = (step: string) => (note(step), void hint());
     if (!allowed) return note(`refused (streamer=${chat.roles.streamer}, mod=${chat.roles.mod})`);
     if (cooldowns.hit(`${chat.channelId}:control`, 30)) return note("ignored (asked again within 30s)");
     // The link goes out only as a private whisper (through Joystick's REST API). Joystick refuses public bot messages
     // that link to a domain it hasn't allowed, so the public reply never carries a link: without the whisper permission,
     // or if the whisper fails, it says where to get the link instead (approving the bot again on its own page shows it).
     const hint = () =>
+      isPublic(chat) &&
       rt.say(
         chat.channelId,
         chat.roles.streamer
@@ -79,7 +81,7 @@ export function createPipeline<S extends SettingsSchema>(def: BotDefinition<S, a
         { evenIfPaused: true },
       );
     const row = rt.store.channels.get(chat.channelId);
-    if (!row.scope?.split(/\s+/).includes(WHISPER_SCOPE)) return note("no whisper permission: posted the hint"), hint();
+    if (!row.scope?.split(/\s+/).includes(WHISPER_SCOPE)) return said("no whisper permission: posted the hint");
     const text = `🔒 ${def.info.name} control page: ${rt.controlUrl(row.controlSecret)}`;
     note("whispering the link");
     rt.joystickApi(chat.channelId, "POST", "/chat/whispers", { username: chat.username, text }).then((r) => note(`whisper answered ${JSON.stringify({ sent: (r as any)?.sent })}`)).catch((e) => {
@@ -98,9 +100,10 @@ export function createPipeline<S extends SettingsSchema>(def: BotDefinition<S, a
   /**
    * Whispers each text to whoever asked, one after another so they arrive in order; any Joystick refuses goes to chat
    * instead. Without the whisper permission everything goes to chat right away, so it keeps its place in order.
+   * With `allowChat` false (the message asked wasn't public) nothing ever falls back to chat: it's dropped instead.
    */
-  function whisperOrChat(channelId: string, username: string, ...texts: string[]) {
-    const toChat = (text: string) => rt.say(channelId, text, "command");
+  function whisperOrChat(channelId: string, username: string, allowChat: boolean, ...texts: string[]) {
+    const toChat = (text: string) => void (allowChat && rt.say(channelId, text, "command"));
     if (!hasWhisper(channelId)) return texts.forEach(toChat);
     void (async () => {
       for (const text of texts) if (!(await rt.whisper(channelId, username, text))) toChat(text);
@@ -112,14 +115,15 @@ export function createPipeline<S extends SettingsSchema>(def: BotDefinition<S, a
     if (!chat.roles.mod || rt.store.blocks.has(ch, chat.username)) return;
     const url = def.overlayUrl?.(ch);
     if (!url || cooldowns.hit(`${ch}:overlay:${chat.username.toLowerCase()}`, 30)) return;
-    // Like the control link: never in public chat (Joystick drops bot messages with our links), so say where it is instead.
+    // Like the control link: never in public chat (Joystick drops bot messages that carry links), so say where it is instead.
     const hint = () =>
+      isPublic(chat) &&
       rt.say(ch, `🖥️ The ${def.info.name} overlay link is on ${chat.roles.streamer ? "your" : "the streamer's"} control page (${bang} control).`, "command", undefined, { evenIfPaused: true });
-    if (!hasWhisper(ch)) return hint();
+    if (!hasWhisper(ch)) return void hint();
     const size = def.overlaySize ? `, ${overlaySizeText(def.overlaySize)}` : "";
     const note = def.overlayNote?.(ch);
     void rt.whisper(ch, chat.username, `🖥️ ${def.info.name} overlay for OBS (Browser Source${size}): ${url}`).then((ok) => {
-      if (!ok) return hint();
+      if (!ok) return void hint();
       if (note) void rt.whisper(ch, chat.username, note);
     });
   }
@@ -151,8 +155,21 @@ export function createPipeline<S extends SettingsSchema>(def: BotDefinition<S, a
     return out;
   }
 
+  /** Ordinary chat everyone can see. Anything else (Joystick's `visibility`) must never be answered in public. */
+  const isPublic = (chat: Chat) => chat.visibility === "public";
+  const visibilityLogged = new Map<string, number>();
+
   function handleChat(chat: Chat) {
-    // Whose channel this is, for the operator's lookups (scripts/whois.sh). Joystick names the streamer on chat messages.
+    if (!isPublic(chat)) {
+      stats.chats_not_public++;
+      // Joystick doesn't document the values: the first few of each are logged (the value only), so they can be learned.
+      const n = visibilityLogged.get(chat.visibility) ?? 0;
+      if (n < 3 && visibilityLogged.size < 20) {
+        visibilityLogged.set(chat.visibility, n + 1);
+        log.info("chat.visibility", "chat message that isn't public", { channel: chat.channelId, visibility: chat.visibility.slice(0, 40) });
+      }
+    }
+    // Whose channel this is, so whoever runs the bot can tell channels apart. Joystick names the streamer on chat messages.
     const owner = chat.streamer ? usernameShaped(chat.streamer) : null;
     if (owner) {
       try {
@@ -172,7 +189,7 @@ export function createPipeline<S extends SettingsSchema>(def: BotDefinition<S, a
     if (first.toLowerCase() !== bang) return;
     const asked = rest[0]?.toLowerCase();
 
-    // Kit verbs that answer even while the bot is paused: links go out by whisper only.
+    // Built-in verbs that answer even while the bot is paused: links go out by whisper only.
     if (asked === "control") return controlLink(chat);
     if (asked === "overlay" && def.commands.overlay) return overlayLink(chat);
 
@@ -204,8 +221,10 @@ export function createPipeline<S extends SettingsSchema>(def: BotDefinition<S, a
     if (cooldowns.hit(`${key}:channel`, spec.channelCooldown ?? 0)) return;
 
     stats.commands++;
-    const whisper = (text: string) => whisperOrChat(ch, chat.username, text);
-    if (verb === "help") return whisperOrChat(ch, chat.username, ...helpText(chat));
+    // A command sent in a message that isn't public is never answered in public chat.
+    const publicOk = isPublic(chat);
+    const whisper = (text: string) => whisperOrChat(ch, chat.username, publicOk, text);
+    if (verb === "help") return whisperOrChat(ch, chat.username, publicOk, ...helpText(chat));
 
     const parsed = parseArgs(spec, tokens);
     if (!parsed) return whisper(`${def.info.emoji} Usage: ${usage(word, verb, spec, "chat")}`);
@@ -219,7 +238,7 @@ export function createPipeline<S extends SettingsSchema>(def: BotDefinition<S, a
           ...base,
           user: { username: chat.username, roles: chat.roles },
           args: tokens.map((a) => new ViewerInput(a)),
-          reply: (text: string) => (mode === "chat" ? base.say(text, "command") : whisper(text)),
+          reply: (text: string) => (mode === "chat" && publicOk ? base.say(text, "command") : whisper(text)),
           fail: whisper,
         },
         parsed,
@@ -227,8 +246,8 @@ export function createPipeline<S extends SettingsSchema>(def: BotDefinition<S, a
     );
   }
 
-  // Log the SHAPE of the first few tips and other events (field names and value types, never values), so we can
-  // see which fields Joystick sends without writing usernames or tip messages to the server logs.
+  // Log the SHAPE of the first few tips and other events (field names and value types, never values): which fields
+  // Joystick sends, without a username or tip message ever reaching the logs.
   const shape = (v: unknown, depth = 0): unknown => {
     if (v === null || v === undefined) return v;
     if (Array.isArray(v)) return depth > 3 ? "array" : v.slice(0, 3).map((x) => shape(x, depth + 1));
@@ -280,8 +299,21 @@ export function createPipeline<S extends SettingsSchema>(def: BotDefinition<S, a
       }
       const chat = parseChat(ev);
       if (chat) {
+        // A message delivered twice (two connections, or a replay after a reconnect) must not run a command twice.
+        if (!rt.store.seen(chat.eventId)) return void stats.chats_dup++;
         stats.chats++;
         return handleChat(chat);
+      }
+
+      const edit = parseChatEdit(ev);
+      if (edit) {
+        stats.chat_edits++;
+        logRaw("edit_message", ev);
+        // An edit never runs a command: a bot acts on what was first sent. Bots that keep viewer text can follow edits.
+        const onChatEdit = def.onChatEdit;
+        if (onChatEdit && !edit.roles.bot && !rt.store.blocks.has(edit.channelId, edit.username))
+          run("onChatEdit", edit.channelId, () => onChatEdit(rt.channel(edit.channelId), edit));
+        return;
       }
 
       const presence = parsePresence(ev);
@@ -303,6 +335,10 @@ export function createPipeline<S extends SettingsSchema>(def: BotDefinition<S, a
         return;
       }
       stats.unknown_events++;
+    },
+    /** Joystick refused an action (counted for the heartbeat; the gateway logs the reason). */
+    countGatewayError() {
+      stats.gateway_errors++;
     },
     /** Event and error counts since the last call, then starts counting again (for the heartbeat log line). */
     takeStats() {

@@ -99,8 +99,8 @@ test("event ids older than a week are pruned on a schedule, not by chance", () =
 
 test("important announcements are never dropped when too many tips are waiting", () => {
   const box = new Outbox(() => false, 10, 5);
-  box.enqueue("c", { kind: "tip", text: "DARE FUNDED", important: true });
+  box.enqueue("c", { kind: "tip", text: "GOAL REACHED", important: true });
   for (let i = 0; i < 40; i++) box.enqueue("c", { kind: "tip", text: `chip${i}` });
-  expect(box.pending("c")).toContain("DARE FUNDED");
+  expect(box.pending("c")).toContain("GOAL REACHED");
   box.clear();
 });

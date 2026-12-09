@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { createBot, defineCommands, text, type KitOptions } from "../src";
+import { createBot, defineCommands, text, type BotOptions } from "../src";
 import { loadConfig } from "../src/config";
 import { Gateway, STALE_MS, type OAuth } from "../src/joystick";
 import { createLogger, errorFields, fieldValue, formatLine, MAX_FRAMES, MAX_VALUE, type LogLevel } from "../src/log";
@@ -34,9 +34,9 @@ test("values keep their JSON type; long strings and big nested values are cut; a
 });
 
 test("a line is level, bot, fixed fields, event, fields, msg, then the error; empty fields are left out", () => {
-  const line = formatLine("info", { bot: "hype-train", install: 3 }, "gateway.connected", "connected to Joystick gateway", { channel: "abc", gone: undefined, none: null });
-  expect(line).toBe('{"level":"info","bot":"hype-train","install":3,"event":"gateway.connected","channel":"abc","msg":"connected to Joystick gateway"}');
-  expect(parse(line)).toEqual({ level: "info", bot: "hype-train", install: "3", event: "gateway.connected", channel: "abc", msg: "connected to Joystick gateway" });
+  const line = formatLine("info", { bot: "test-bot", install: 3 }, "gateway.connected", "connected to Joystick gateway", { channel: "abc", gone: undefined, none: null });
+  expect(line).toBe('{"level":"info","bot":"test-bot","install":3,"event":"gateway.connected","channel":"abc","msg":"connected to Joystick gateway"}');
+  expect(parse(line)).toEqual({ level: "info", bot: "test-bot", install: "3", event: "gateway.connected", channel: "abc", msg: "connected to Joystick gateway" });
 });
 
 test("errors keep their name, message, primitive own properties, cause and stack frames, on one line", () => {
@@ -70,18 +70,18 @@ test("errors keep their name, message, primitive own properties, cause and stack
 
 test("info goes to stdout's level, warn and error to theirs; child loggers add fields; a throwing sink is ignored", () => {
   const { lines, sink } = capture();
-  const log = createLogger("dares", {}, sink).child({ install: 7 });
+  const log = createLogger("other-bot", {}, sink).child({ install: 7 });
   log.info("a", "one");
   log.warn("b", "two", { n: 1 });
   log.error("c", "three", {}, new Error("x"));
   expect(lines.map((l) => l.level)).toEqual(["info", "warn", "error"]);
-  expect(lines.every((l) => parse(l.line).bot === "dares" && parse(l.line).install === "7")).toBe(true);
+  expect(lines.every((l) => parse(l.line).bot === "other-bot" && parse(l.line).install === "7")).toBe(true);
   expect(() => createLogger("x", {}, () => { throw new Error("disk full"); }).info("a", "b")).not.toThrow();
 });
 
-// ---------- the kit's own lines ----------
+// ---------- the SDK's own lines ----------
 
-function makeBot(opts: KitOptions) {
+function makeBot(opts: BotOptions) {
   return createBot(
     {
       info: { name: "Echo", slug: "echo", command: "echo", emoji: "🔊", operatorName: "Test", contactEmail: "" },
@@ -205,8 +205,8 @@ test("the gateway logs connects and disconnects with its install id, close code 
     oauth: {} as OAuth,
     store: {} as Store,
     config: { ...loadConfig({ dbPath: ":memory:" }), sendIntervalMs: 10 },
-    tag: "hype-train",
-    log: createLogger("hype-train", {}, sink),
+    tag: "test-bot",
+    log: createLogger("test-bot", {}, sink),
     onEvent: () => {},
     onRevoked: () => {},
   });
@@ -223,7 +223,7 @@ test("the gateway logs connects and disconnects with its install id, close code 
   gw.stop();
 
   const fields: Record<string, string>[] = lines.map((l) => ({ ...parse(l.line), level: l.level }));
-  expect(fields.find((f) => f.event === "gateway.connected")).toMatchObject({ level: "info", bot: "hype-train", install: "42" });
+  expect(fields.find((f) => f.event === "gateway.connected")).toMatchObject({ level: "info", bot: "test-bot", install: "42" });
   expect(fields.find((f) => f.event === "gateway.server_disconnect")).toMatchObject({ level: "warn", reason: "server_restart", reconnect: "true" });
   const closed = fields.find((f) => f.event === "gateway.disconnected")!;
   expect(closed).toMatchObject({ level: "warn", install: "42", code: "1006", connected_s: "0", reconnect_ms: "1000" });
@@ -240,8 +240,8 @@ test("a socket that goes quiet is dropped and replaced, even if it never closes 
     oauth: {} as OAuth,
     store: {} as Store,
     config: { ...loadConfig({ dbPath: ":memory:" }), sendIntervalMs: 10 },
-    tag: "hype-train",
-    log: createLogger("hype-train", {}, sink),
+    tag: "test-bot",
+    log: createLogger("test-bot", {}, sink),
     onEvent: (ev) => events.push(ev),
     onRevoked: () => {},
   });
@@ -294,8 +294,8 @@ test("a connection that never gets its welcome is retried too", async () => {
     oauth: {} as OAuth,
     store: {} as Store,
     config: { ...loadConfig({ dbPath: ":memory:" }), sendIntervalMs: 10 },
-    tag: "hype-train",
-    log: createLogger("hype-train", {}, () => {}),
+    tag: "test-bot",
+    log: createLogger("test-bot", {}, () => {}),
     onEvent: () => {},
     onRevoked: () => {},
   });
