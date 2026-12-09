@@ -6,7 +6,7 @@ import { createBot, defineCommands } from "joysticktv-bot-sdk";
 
 const bot = createBot({
   info: { name: "Points", slug: "points", command: "points", emoji: "⭐", operatorName: "You", contactEmail: "you@example.com" },
-  scopes: ["chat:read", "chat:write"],
+  scopes: ["chat:read", "chat:write", "stream:read"],
   commands: defineCommands({ status: { what: "Says hello", reply: "chat" } }, { overlay: false }),
   handlers: { status: (ctx) => ctx.reply("hello") },
   // Runs inside the event's trace: the flag's answer and this log line are attached to it.

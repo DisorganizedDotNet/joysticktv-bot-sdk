@@ -68,23 +68,24 @@ check_sast() {
     --exclude node_modules --exclude dist .
 }
 
-# Packs the SDK as it would be published and uses it from a separate project: type-checked with stricter settings than
-# the SDK's own (which only works if a consumer checks against the built declarations, not the source), run under Bun,
-# and the entry a web page imports loaded by Node (which reads the built JavaScript).
+# Packs the SDK as it would be published and uses it from a separate project, in a folder with a space in its name:
+# type-checked with stricter settings than the SDK's own (which only works if a consumer checks against the built
+# declarations, not the source), run under Bun from source and again from the built JavaScript, and the entry a web
+# page imports loaded by Node.
 check_package() {
   work=$(mktemp -d)
   bun pm pack --destination "$work" >/dev/null
   tarball=$(ls "$work"/*.tgz)
-  mkdir "$work/app"
-  cat > "$work/app/package.json" <<JSON
+  mkdir "$work/my app"
+  cat > "$work/my app/package.json" <<JSON
 { "name": "consumer", "private": true, "type": "module" }
 JSON
-  cat > "$work/app/tsconfig.json" <<JSON
+  cat > "$work/my app/tsconfig.json" <<JSON
 { "compilerOptions": { "target": "ESNext", "module": "Preserve", "moduleResolution": "bundler", "strict": true,
     "exactOptionalPropertyTypes": true, "noImplicitReturns": true, "noEmit": true, "skipLibCheck": true, "types": ["bun"] },
   "include": ["bot.ts"] }
 JSON
-  cat > "$work/app/bot.ts" <<'TS'
+  cat > "$work/my app/bot.ts" <<'TS'
 import { createBot, defineCommands, type BotOptions } from "joysticktv-bot-sdk";
 import { parseTip } from "joysticktv-bot-sdk/joystick";
 import { installs } from "joysticktv-bot-sdk/schema";
@@ -109,11 +110,21 @@ if (!installs) throw new Error("schema");
 console.log("consumer ok");
 TS
   (
-    cd "$work/app"
+    cd "$work/my app"
     bun add "$tarball" >/dev/null 2>&1
     bun add -d typescript@7.0.2 @types/bun@1.4.5 >/dev/null 2>&1
     bunx tsc -p .
     bun run bot.ts 2>/dev/null | tail -1
+    cat > built.ts <<'TS'
+import { createBot, defineCommands } from "./node_modules/joysticktv-bot-sdk/dist/index.js";
+const bot = createBot(
+  { info: { name: "Built", slug: "built", command: "built", emoji: "📦", operatorName: "Consumer", contactEmail: "" }, scopes: [], commands: defineCommands({ status: { what: "s" } }, { overlay: false }), handlers: { status: () => {} } },
+  { config: { dbPath: ":memory:" }, logSink: () => {} },
+);
+if (!bot.rt.store.pending.all) throw new Error("built package is missing its store");
+console.log("built package ok");
+TS
+    bun run built.ts
     node -e "import('joysticktv-bot-sdk/commands').then((m) => { if (typeof m.defineCommands !== 'function') process.exit(1); console.log('node loads the web entry'); })"
   )
   rm -rf "$work"

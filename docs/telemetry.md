@@ -43,6 +43,9 @@ Every metric has a `bot` attribute (the bot's slug).
 |---|---|---|
 | `joystick.events.received` | counter | `type` |
 | `joystick.events.duplicate` | counter | `type` |
+| `joystick.events.unreadable` | counter | `type` |
+| `bot.events.retried` | counter | `type` |
+| `bot.events.abandoned` | counter | `type` |
 | `bot.handler.duration` | histogram, seconds | `handler` |
 | `bot.handler.errors` | counter | `handler` |
 | `bot.commands` | counter | `verb`, `outcome` (`ran`, `help`, `bad_arguments`, `blocked`, `paused`, `not_allowed`, `cooldown`, `channel_limit`, `mod_limit`) |
@@ -60,7 +63,8 @@ Every metric has a `bot` attribute (the bot's slug).
 
 `onError(err, { where, channelId })` on the bot definition is called with every error the SDK catches: a handler or
 command that threw, a failed tick, a failed web request. The error has already been logged and recorded on its trace.
-Send it to your error tracker there. If the hook itself throws, the bot carries on.
+Send it to your error tracker there. The hook may be async. If it throws or its promise rejects, the bot carries on
+and says so in the log (`error_hook.failed`, at most once a minute).
 
 ## Flags
 
@@ -76,4 +80,6 @@ No log line, span or metric carries a username, chat or tip text, a token or a c
 ids in REST paths are left out as well, because they can contain those. Channel ids appear in logs and traces, not in
 metrics. Tests enforce this: they feed a bot named chat, tips and follows and search everything it emitted.
 
-A thrown error's message *is* recorded, so never put viewer text in one.
+A thrown error's message *is* recorded, so never put viewer text in one. The SDK's own errors follow the rule: a
+failed call to Joystick names the endpoint family and status, not the path or Joystick's answer (those stay on the
+error object as `path` and `body`, for your code to read).
