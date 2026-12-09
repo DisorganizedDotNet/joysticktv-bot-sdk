@@ -15,6 +15,13 @@
       "when": 1796792706922,
       "tag": "0001_pending_events",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796802168432,
+      "tag": "0002_outgoing_messages",
+      "breakpoints": true
     }
   ]
 }

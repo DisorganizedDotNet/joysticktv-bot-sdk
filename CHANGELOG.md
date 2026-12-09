@@ -57,3 +57,12 @@ After a third review, of those fixes:
   install waiting for ever: an access token past its own expiry isn't asked about. Nothing is presented by a
   connection stopped while it was asking; a stopped connection still hands out a token that is merely due.
 - Tips held in memory are counted in the heartbeat (`tips_held`), and one that can't be stored is said every minute.
+
+Durable outgoing chat, and one connection for the whole bot:
+
+- Chat and whispers waiting to go out are recorded in `outgoing_messages` and deleted in the instant before they are
+  sent. A restart sends what was waiting if it is under two minutes old. Sending stays at most once. What a non-async
+  `onTip` says is recorded in the handler's own transaction. Migration `0002_outgoing_messages`.
+- `GATEWAY_CONNECTIONS=single`: one gateway connection for the whole bot, carried by one install's token, with
+  another install taking over if that one is removed or refused. Off by default.
+- In the default mode, any connection may deliver a channel's `uninstalled` event (the channel's own may be down).

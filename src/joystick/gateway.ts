@@ -38,6 +38,16 @@ export type GatewayOptions = {
   onDisconnected?: (code: number) => void;
   /** A token refresh finished: "ok", "revoked" (Joystick refused the grant) or "failed" (anything else). */
   onRefresh?: (result: "ok" | "revoked" | "failed") => void;
+  /**
+   * False: keep the install's tokens fresh but open no connection until `openSocket` is called (another install's
+   * connection is carrying the bot's events). Default true.
+   */
+  socket?: boolean;
+  /**
+   * Joystick closed the connection as unauthorized and a new token couldn't be had right now (the install is not
+   * known to be revoked). The connection keeps retrying unless the owner calls `closeSocket`.
+   */
+  onUnauthorized?: () => void;
 };
 
 /** How long after a failed refresh the next one waits: this long, doubling with every failure in a row, up to the limit. */
@@ -54,6 +64,9 @@ export class Gateway {
   private subscribed = false;
   private retries = 0;
   private stopped = false;
+  private started = false;
+  /** Whether this install should hold a connection at all (see `socket` in the options). */
+  private wantSocket: boolean;
   private timer?: ReturnType<typeof setInterval>;
   private install: GatewayInstall;
   private refreshing?: Promise<void>;
@@ -99,6 +112,7 @@ export class Gateway {
 
   constructor(private o: GatewayOptions) {
     this.install = o.install;
+    this.wantSocket = o.socket !== false;
     this.stored = o.install.refreshToken;
     this.log = (o.log ?? createLogger(o.tag)).child({ install: o.install.id });
   }
@@ -108,7 +122,31 @@ export class Gateway {
     return this.subscribed && this.ws?.readyState === WebSocket.OPEN;
   }
 
+  /** Opens this install's connection (it had none, or `closeSocket` took it away). Its tokens were kept fresh meanwhile. */
+  openSocket() {
+    this.wantSocket = true;
+    if (this.started && !this.stopped && !this.ws && !this.reconnect) this.connect();
+  }
+
+  /** Closes this install's connection and stops reconnecting it. Its tokens are still kept fresh. */
+  closeSocket() {
+    this.wantSocket = false;
+    clearTimeout(this.reconnect);
+    this.reconnect = undefined;
+    const ws = this.ws;
+    this.ws = undefined;
+    this.subscribed = false;
+    this.connectedAt = 0;
+    if (!ws) return;
+    ws.onmessage = null;
+    ws.onclose = null;
+    try {
+      ws.close();
+    } catch {}
+  }
+
   start() {
+    this.started = true;
     // Nothing in these callbacks may reject unhandled: that would end the process.
     const unexpected = (e: unknown) => this.log.error("gateway.unexpected", "gateway housekeeping failed", {}, e);
     this.timer = setInterval(
@@ -372,7 +410,7 @@ export class Gateway {
   }
 
   private connect() {
-    if (this.stopped) return;
+    if (this.stopped || !this.wantSocket) return;
     clearTimeout(this.reconnect);
     this.reconnect = undefined;
     // Never two sockets for one install: whatever is left of the last one is let go first.
@@ -466,8 +504,9 @@ export class Gateway {
       } catch (err) {
         // Revoked (Joystick confirmed it): tokens deleted, stop for good. Otherwise reconnect and try again.
         if (await this.refreshFailed(err, true)) return;
+        this.tell("onUnauthorized", () => this.o.onUnauthorized?.());
       }
-      if (this.stopped) return;
+      if (this.stopped || !this.wantSocket) return;
     }
     const delay = code === 4000 ? 0 : Math.min(30_000, 1000 * 2 ** this.retries++);
     // 4000 is this client's own close after a token refresh; anything else is an unplanned disconnect.
@@ -478,7 +517,7 @@ export class Gateway {
   }
 
   private scheduleReconnect(delay: number) {
-    if (this.stopped) return;
+    if (this.stopped || !this.wantSocket) return;
     clearTimeout(this.reconnect);
     this.reconnect = setTimeout(() => this.connect(), delay);
   }

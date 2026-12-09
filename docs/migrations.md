@@ -1,7 +1,7 @@
 # The database and migrations
 
-A bot has one SQLite file. The SDK keeps five tables in it (`installs`, `channel_settings`, `blocked_users`,
-`seen_events`, `pending_events`) and a bot may add its own. The file is created readable by the bot's own user only:
+A bot has one SQLite file. The SDK keeps six tables in it (`installs`, `channel_settings`, `blocked_users`,
+`seen_events`, `pending_events`, `outgoing_messages`) and a bot may add its own. The file is created readable by the bot's own user only:
 it holds every streamer's tokens.
 
 ## The SDK's tables
@@ -25,6 +25,22 @@ Your Drizzle Kit config should list only your own tables. To query the SDK's, im
 
 If a bot's own migrations created the SDK's tables, the SDK adopts them as they are, data included. If those tables are
 older than the SDK's first migration, the bot refuses to start and names the missing columns.
+
+## Chat that is waiting to go out
+
+Chat messages and whispers the bot has queued are also written to `outgoing_messages`, and deleted in the instant
+before they are sent. A bot that stops (a deploy, a crash) sends what was waiting after it starts again, if that is
+still less than two minutes old; older rows are deleted unsent.
+
+- **Sending is at most once.** Joystick doesn't acknowledge chat, so a message is never sent again on a guess. The one
+  message being sent at the moment of a crash can be lost; nothing is ever said twice.
+- **What a non-async `onTip` says is saved with what it wrote.** The row is written inside the handler's
+  transaction: the tip is counted and its thank-you is waiting, or neither.
+- **What is stored:** the channel, the text, and a whisper's recipient, for two minutes at most. Text can name viewers
+  and a whisper can carry a control link, which is why nothing older is kept. Rows for a channel go when the bot is
+  removed from it.
+- **If the database can't take a row** (it is locked), the message waits in memory instead and is still sent; the SDK
+  logs `outbox.journal_failed` once.
 
 ## Tips are never dropped
 

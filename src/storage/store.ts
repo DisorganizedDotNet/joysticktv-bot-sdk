@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, isNotNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import type { SdkDb } from "./db";
-import { blockedUsers, channelSettings, installs, pendingEvents, seenEvents } from "./schema";
+import { blockedUsers, channelSettings, installs, outgoingMessages, pendingEvents, seenEvents } from "./schema";
 
 export type Install = typeof installs.$inferSelect;
 export type Tokens = Pick<Install, "accessToken" | "refreshToken" | "expiresAt">;
@@ -201,6 +201,33 @@ export function createStore(db: SdkDb, clock: Clock, channelOf: (accessToken: st
           .where(and(lt(pendingEvents.receivedAt, clock.now() - olderThanMs), or(eq(pendingEvents.nextAttemptAt, NEVER), eq(pendingEvents.lastError, unhandledNote))))
           .returning({ id: pendingEvents.id })
           .all().length,
+    },
+
+    /**
+     * Outgoing chat that is waiting to be sent, kept so a restart doesn't lose it. Written when a message is queued
+     * (inside the caller's transaction, if there is one), deleted when it is sent or dropped.
+     */
+    outgoing: {
+      /** Records a queued message. Returns its row id. */
+      add(channelId: string, msg: { kind: string; text: string; to?: string; important?: boolean }, at: number): number {
+        return db
+          .insert(outgoingMessages)
+          .values({ channelId, kind: msg.kind, recipient: msg.to ?? null, text: msg.text, important: !!msg.important, at })
+          .returning({ id: outgoingMessages.id })
+          .get().id;
+      },
+      /**
+       * Takes a message to send it (or to drop it): deletes its row. True for exactly one caller; false if the row is
+       * already gone (sent or dropped elsewhere, or its channel was removed), and then it must not be sent.
+       */
+      take: (id: number): boolean => db.delete(outgoingMessages).where(eq(outgoingMessages.id, id)).returning({ id: outgoingMessages.id }).all().length > 0,
+      /** What is waiting for a channel, oldest first. */
+      forChannel: (channelId: string) => db.select().from(outgoingMessages).where(eq(outgoingMessages.channelId, channelId)).orderBy(asc(outgoingMessages.id)).all(),
+      /** A channel the bot was removed from: what was waiting for it goes too. Returns how many. */
+      removeChannel: (channelId: string): number => db.delete(outgoingMessages).where(eq(outgoingMessages.channelId, channelId)).returning({ id: outgoingMessages.id }).all().length,
+      /** Deletes what was queued more than `olderThanMs` ago: too stale to say. Returns how many. */
+      prune: (olderThanMs: number): number => db.delete(outgoingMessages).where(lt(outgoingMessages.at, Date.now() - olderThanMs)).returning({ id: outgoingMessages.id }).all().length,
+      count: (): number => db.select({ n: sql<number>`count(*)` }).from(outgoingMessages).get()!.n,
     },
 
     /** Deletes event ids older than a week (also run hourly by the bot, so a quiet bot forgets them too). */

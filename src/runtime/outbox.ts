@@ -11,7 +11,23 @@ export const MAX_TIPS_WAITING = 15;
 /** How soon to try again when the socket wasn't ready. */
 const RETRY_MS = 1000;
 
-type Queued = { msg: Outgoing; at: number };
+/** `row`: where the message is recorded in the journal while it waits (not set: it is only in memory). */
+type Queued = { msg: Outgoing; at: number; row?: number };
+
+/**
+ * Where waiting messages are recorded so a restart doesn't lose them (the bot's database). `take` deletes a record
+ * and says whether this caller was the one to delete it: a message is sent only by whoever took it, so two processes
+ * on one database never both send it. Either call may throw (a busy database).
+ */
+export type Journal = {
+  add(channelId: string, msg: Outgoing, at: number): number;
+  take(row: number): boolean;
+};
+export type OutboxOptions = {
+  journal?: Journal;
+  /** Whether a message for the channel could be sent right now. A message leaves the journal only when it can. */
+  ready?: (channelId: string) => boolean;
+};
 
 /**
  * Per-channel send queue: at most one message every `intervalMs` per channel.
@@ -19,6 +35,11 @@ type Queued = { msg: Outgoing; at: number };
  * command replies are waiting, the oldest are dropped so a spam burst can't flood chat.
  * `sendNow` returns false when it can't send yet (socket reconnecting): the message stays at the front and is
  * retried, until it has waited `MAX_WAIT_MS`.
+ *
+ * With a journal, every waiting message is also on disk, and is deleted there in the instant before it is sent. A
+ * process that stops loses at most the one message it was sending; the rest go out after a restart if they are still
+ * fresh enough. Sending is at most once: Joystick doesn't acknowledge chat, so a message is never sent again on a
+ * guess.
  */
 export class Outbox {
   private queues = new Map<string, Queued[]>();
@@ -32,17 +53,47 @@ export class Outbox {
     private log?: Logger,
     /** Told when messages are dropped without being sent. */
     private onDropped?: (reason: "stale" | "too_many_commands" | "too_many_tips", count: number) => void,
+    private o: OutboxOptions = {},
   ) {}
 
-  enqueue(channelId: string, msg: Outgoing) {
+  private journalDown = false;
+  /** Records a message in the journal. Not recorded (it waits in memory only) if the journal can't take it now. */
+  private record(channelId: string, msg: Outgoing, at: number): number | undefined {
+    if (!this.o.journal) return undefined;
+    try {
+      const row = this.o.journal.add(channelId, msg, at);
+      this.journalDown = false;
+      return row;
+    } catch (e) {
+      if (!this.journalDown) this.log?.warn("outbox.journal_failed", "outgoing chat couldn't be recorded: it waits in memory only, and is lost if the bot stops before it is sent", { channel: channelId }, e);
+      this.journalDown = true;
+      return undefined;
+    }
+  }
+  /** A message that will never be sent: its record goes too. */
+  private forget(item: Queued | undefined) {
+    if (item?.row === undefined) return;
+    try {
+      this.o.journal?.take(item.row);
+    } catch {
+      // Left behind: it is too old to send by the time anything reads it again, and is cleaned up then.
+    }
+  }
+
+  /**
+   * Queues a message. `recorded`: it is already in the journal (written in the caller's own transaction, or read back
+   * after a restart), under that row and with that queue time; nothing more is written for it.
+   */
+  enqueue(channelId: string, msg: Outgoing, recorded?: { row?: number; at: number }) {
     let q = this.queues.get(channelId);
     if (!q) this.queues.set(channelId, (q = []));
-    const item = { msg, at: Date.now() };
+    const at = recorded?.at ?? Date.now();
+    const item: Queued = { msg, at, row: recorded ? recorded.row : this.record(channelId, msg, at) };
 
     if (msg.kind === "command") {
       q.push(item);
       let waiting = q.filter((i) => i.msg.kind === "command").length;
-      while (waiting-- > this.maxCommands) (q.splice(q.findIndex((i) => i.msg.kind === "command"), 1), this.onDropped?.("too_many_commands", 1));
+      while (waiting-- > this.maxCommands) (this.forget(q.splice(q.findIndex((i) => i.msg.kind === "command"), 1)[0]), this.onDropped?.("too_many_commands", 1));
     } else {
       const firstCommand = q.findIndex((i) => i.msg.kind === "command");
       if (firstCommand === -1) q.push(item);
@@ -50,7 +101,7 @@ export class Outbox {
       // A burst of tiny tips can't starve chat either: keep at most MAX_TIPS_WAITING announcements (whispers are never dropped).
       const droppable = (i: Queued) => i.msg.kind === "tip" && !i.msg.important;
       let tips = q.filter(droppable).length;
-      while (tips-- > MAX_TIPS_WAITING) (q.splice(q.findIndex(droppable), 1), this.onDropped?.("too_many_tips", 1));
+      while (tips-- > MAX_TIPS_WAITING) (this.forget(q.splice(q.findIndex(droppable), 1)[0]), this.onDropped?.("too_many_tips", 1));
     }
     this.pump(channelId);
   }
@@ -76,6 +127,7 @@ export class Outbox {
     return n;
   }
 
+  /** Forgets what is waiting, in memory only: what the journal holds stays there (for the next start). */
   clear() {
     for (const t of this.timers.values()) clearTimeout(t);
     this.timers.clear();
@@ -90,7 +142,7 @@ export class Outbox {
     const timer = setTimeout(() => {
       this.timers.delete(channelId);
       let stale = 0;
-      while (q.length && Date.now() - q[0]!.at > MAX_WAIT_MS) (q.shift(), stale++); // too stale to say now
+      while (q.length && Date.now() - q[0]!.at > MAX_WAIT_MS) (this.forget(q.shift()), stale++); // too stale to say now
       // Count only: a whisper's text can hold a control-page secret.
       if (stale) {
         this.onDropped?.("stale", stale);
@@ -99,10 +151,27 @@ export class Outbox {
         if (this.log) this.log.warn("outbox.dropped_stale", msg, fields);
         else console.warn(JSON.stringify({ level: "warn", event: "outbox.dropped_stale", ...fields, msg }));
       }
-      const item = q.shift();
+      const item = q[0];
       if (!item) return;
+      // Nothing leaves the journal until it can actually be sent: while the socket is away, what waits stays on disk.
+      if (this.o.ready && !this.o.ready(channelId)) return this.pump(channelId, true);
+      if (item.row !== undefined) {
+        let mine: boolean;
+        try {
+          mine = this.o.journal!.take(item.row);
+        } catch {
+          return this.pump(channelId, true); // the database is busy: try again shortly
+        }
+        item.row = undefined;
+        if (!mine) {
+          // Its record is gone: sent or dropped by another process on the same database, or its channel was removed.
+          q.shift();
+          return this.pump(channelId);
+        }
+      }
+      q.shift();
       if (this.sendNow(channelId, item.msg) === false) {
-        q.unshift(item);
+        q.unshift(item); // in memory only from here: it was taken to be sent
         return this.pump(channelId, true);
       }
       this.lastSent.set(channelId, Date.now());
