@@ -86,10 +86,10 @@ JSON
   "include": ["bot.ts"] }
 JSON
   cat > "$work/my app/bot.ts" <<'TS'
-import { createBot, defineCommands, type BotOptions } from "joysticktv-bot-sdk";
-import { parseTip } from "joysticktv-bot-sdk/joystick";
-import { installs } from "joysticktv-bot-sdk/schema";
-import { testBot } from "joysticktv-bot-sdk/testing";
+import { createBot, defineCommands, type BotOptions } from "@disorganizeddotnet/joysticktv-bot-sdk";
+import { parseTip } from "@disorganizeddotnet/joysticktv-bot-sdk/joystick";
+import { installs } from "@disorganizeddotnet/joysticktv-bot-sdk/schema";
+import { testBot } from "@disorganizeddotnet/joysticktv-bot-sdk/testing";
 
 const make = (opts: BotOptions) =>
   createBot(
@@ -116,7 +116,7 @@ TS
     bunx tsc -p .
     bun run bot.ts 2>/dev/null | tail -1
     cat > built.ts <<'TS'
-import { createBot, defineCommands } from "./node_modules/joysticktv-bot-sdk/dist/index.js";
+import { createBot, defineCommands } from "./node_modules/@disorganizeddotnet/joysticktv-bot-sdk/dist/index.js";
 const bot = createBot(
   { info: { name: "Built", slug: "built", command: "built", emoji: "📦", operatorName: "Consumer", contactEmail: "" }, scopes: [], commands: defineCommands({ status: { what: "s" } }, { overlay: false }), handlers: { status: () => {} } },
   { config: { dbPath: ":memory:" }, logSink: () => {} },
@@ -125,7 +125,7 @@ if (!bot.rt.store.pending.all) throw new Error("built package is missing its sto
 console.log("built package ok");
 TS
     bun run built.ts
-    node -e "import('joysticktv-bot-sdk/commands').then((m) => { if (typeof m.defineCommands !== 'function') process.exit(1); console.log('node loads the web entry'); })"
+    node -e "import('@disorganizeddotnet/joysticktv-bot-sdk/commands').then((m) => { if (typeof m.defineCommands !== 'function') process.exit(1); console.log('node loads the web entry'); })"
   )
   rm -rf "$work"
 }

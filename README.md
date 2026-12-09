@@ -34,7 +34,7 @@ apps isn't included.
 ## A bot
 
 ```ts
-import { createBot, defineCommands } from "joysticktv-bot-sdk";
+import { createBot, defineCommands } from "@disorganizeddotnet/joysticktv-bot-sdk";
 
 createBot({
   info: { name: "Ping", slug: "ping", command: "ping", emoji: "🏓", operatorName: "You", contactEmail: "you@example.com" },
@@ -81,8 +81,23 @@ loses nothing that is stored: tips are picked up again at the next start.
 
 ## Installing
 
-Not published yet. When it is, the SDK expects these alongside it (Bun installs them for you; with automatic peer
-installs off, add them yourself): `drizzle-orm`, `elysia`, `@opentelemetry/api` and `@openfeature/server-sdk`.
+The package is `@disorganizeddotnet/joysticktv-bot-sdk`, on GitHub Packages. That registry wants a token for every install: tell
+Bun where the scope lives, in your bot's `bunfig.toml`, and put a token that can read packages in the environment.
+
+```toml
+[install.scopes]
+"@disorganizeddotnet" = { token = "$GITHUB_PACKAGES_TOKEN", url = "https://npm.pkg.github.com/" }
+```
+
+```sh
+bun add @disorganizeddotnet/joysticktv-bot-sdk
+```
+
+On your own machine the token is a classic personal access token with `read:packages`. In GitHub Actions it is the
+workflow's own `GITHUB_TOKEN`, once the package's settings give that repository access.
+
+The SDK expects these alongside it (Bun installs them for you; with automatic peer installs off, add them yourself):
+`drizzle-orm`, `elysia`, `@opentelemetry/api` and `@openfeature/server-sdk`.
 
 ## Seeing what it does
 
@@ -94,16 +109,16 @@ through OpenFeature: the SDK records, and your application decides where it goes
 
 | Import | For |
 |---|---|
-| `joysticktv-bot-sdk` | `createBot`, commands, types |
-| `joysticktv-bot-sdk/joystick` | Joystick's API on its own: OAuth, gateway, REST, events |
-| `joysticktv-bot-sdk/schema` | the SDK's tables, for your own queries |
-| `joysticktv-bot-sdk/testing` | the test harness |
-| `joysticktv-bot-sdk/telemetry` | `withSpan`, the logger, flag and error types |
-| `joysticktv-bot-sdk/commands`, `/settings`, `/types` | plain data a bot's web pages can import |
+| `@disorganizeddotnet/joysticktv-bot-sdk` | `createBot`, commands, types |
+| `@disorganizeddotnet/joysticktv-bot-sdk/joystick` | Joystick's API on its own: OAuth, gateway, REST, events |
+| `@disorganizeddotnet/joysticktv-bot-sdk/schema` | the SDK's tables, for your own queries |
+| `@disorganizeddotnet/joysticktv-bot-sdk/testing` | the test harness |
+| `@disorganizeddotnet/joysticktv-bot-sdk/telemetry` | `withSpan`, the logger, flag and error types |
+| `@disorganizeddotnet/joysticktv-bot-sdk/commands`, `/settings`, `/types` | plain data a bot's web pages can import |
 
 ## Testing a bot
 
-`joysticktv-bot-sdk/testing` builds a bot with an in-memory database, a fake clock and captured chat output, and lets a
+`@disorganizeddotnet/joysticktv-bot-sdk/testing` builds a bot with an in-memory database, a fake clock and captured chat output, and lets a
 test send it tips and chat messages. Nothing in a test reaches the network.
 
 ## Working on the SDK
