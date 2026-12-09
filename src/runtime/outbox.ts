@@ -30,6 +30,8 @@ export class Outbox {
     private intervalMs: number,
     private maxCommands: number,
     private log?: Logger,
+    /** Told when messages are dropped without being sent. */
+    private onDropped?: (reason: "stale" | "too_many_commands" | "too_many_tips", count: number) => void,
   ) {}
 
   enqueue(channelId: string, msg: Outgoing) {
@@ -40,7 +42,7 @@ export class Outbox {
     if (msg.kind === "command") {
       q.push(item);
       let waiting = q.filter((i) => i.msg.kind === "command").length;
-      while (waiting-- > this.maxCommands) q.splice(q.findIndex((i) => i.msg.kind === "command"), 1);
+      while (waiting-- > this.maxCommands) (q.splice(q.findIndex((i) => i.msg.kind === "command"), 1), this.onDropped?.("too_many_commands", 1));
     } else {
       const firstCommand = q.findIndex((i) => i.msg.kind === "command");
       if (firstCommand === -1) q.push(item);
@@ -48,7 +50,7 @@ export class Outbox {
       // A burst of tiny tips can't starve chat either: keep at most MAX_TIPS_WAITING announcements (whispers are never dropped).
       const droppable = (i: Queued) => i.msg.kind === "tip" && !i.msg.important;
       let tips = q.filter(droppable).length;
-      while (tips-- > MAX_TIPS_WAITING) q.splice(q.findIndex(droppable), 1);
+      while (tips-- > MAX_TIPS_WAITING) (q.splice(q.findIndex(droppable), 1), this.onDropped?.("too_many_tips", 1));
     }
     this.pump(channelId);
   }
@@ -91,6 +93,7 @@ export class Outbox {
       while (q.length && Date.now() - q[0]!.at > MAX_WAIT_MS) (q.shift(), stale++); // too stale to say now
       // Count only: a whisper's text can hold a control-page secret.
       if (stale) {
+        this.onDropped?.("stale", stale);
         const fields = { channel: channelId, count: stale };
         const msg = "dropped messages that waited too long for the gateway";
         if (this.log) this.log.warn("outbox.dropped_stale", msg, fields);

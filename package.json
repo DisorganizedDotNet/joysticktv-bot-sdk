@@ -68,10 +68,16 @@
   },
   "dependencies": {
     "@elysiajs/eden": "1.4.9",
+    "@openfeature/core": "1.12.0",
+    "@openfeature/server-sdk": "1.23.0",
+    "@opentelemetry/api": "1.10.0",
     "drizzle-orm": "0.45.4",
     "elysia": "1.4.32"
   },
   "devDependencies": {
+    "@opentelemetry/context-async-hooks": "3.1.2",
+    "@opentelemetry/sdk-metrics": "3.1.2",
+    "@opentelemetry/sdk-trace": "3.1.2",
     "@types/bun": "1.4.5",
     "drizzle-kit": "0.31.11",
     "typescript": "7.0.2"

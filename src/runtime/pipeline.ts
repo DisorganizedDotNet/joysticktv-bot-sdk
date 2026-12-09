@@ -3,7 +3,10 @@ import { parseChat, parseChatEdit, parsePresence, parseStreamEvent, parseTip, ty
 import { Cooldowns, WindowLimiter } from "./safety/limits";
 import { usernameShaped, ViewerInput } from "./safety/safe-text";
 import { defaultReply, parseArgs, usage, type ReplyMode, type VerbSpec } from "./commands";
+import { safeErrorHook, type ErrorHook } from "../telemetry/errors";
 import { createLogger, type Logger } from "../telemetry/log";
+import { createMetrics, type CommandOutcome, type Metrics } from "../telemetry/metrics";
+import { withSpan } from "../telemetry/tracing";
 import type { SettingsSchema } from "./settings";
 import type { BotDefinition, Role, Runtime } from "./types";
 
@@ -25,7 +28,13 @@ const hasRole = (roles: Roles, who: Role) =>
  * Turns gateway events into bot calls, applying every protection in order:
  * dedupe by event id → drop bots → blocked → paused → role → viewer cooldown → channel limit → channel cooldown → handler.
  */
-export function createPipeline<S extends SettingsSchema>(def: BotDefinition<S, any>, rt: Runtime<S>, log: Logger = createLogger(def.info.slug)) {
+export function createPipeline<S extends SettingsSchema>(
+  def: BotDefinition<S, any>,
+  rt: Runtime<S>,
+  log: Logger = createLogger(def.info.slug),
+  metrics: Metrics = createMetrics(def.info.slug),
+  onError: ErrorHook = safeErrorHook(def.onError),
+) {
   const cooldowns = new Cooldowns(rt.clock);
   const channelLimit = new WindowLimiter(60_000, rt.clock);
   const modLimit = new WindowLimiter(60_000, rt.clock);
@@ -42,14 +51,21 @@ export function createPipeline<S extends SettingsSchema>(def: BotDefinition<S, a
   // `where` is a handler name (onTip, onChat…) or a command the bot defines (never free chat text).
   const fail = (where: string, channelId: string) => (e: unknown) => {
     stats.handler_errors++;
+    metrics.handlerError(where);
     log.error("handler.failed", `${where} failed`, { channel: channelId, where }, e);
+    onError(e, { where, channelId });
   };
 
+  /** Runs a bot's handler in its own span, timed. A handler that throws (now or later, if it's async) is caught here. */
   function run(where: string, channelId: string, fn: () => void | Promise<void>) {
+    const started = performance.now();
+    const timed = () => metrics.handler(where, (performance.now() - started) / 1000);
     try {
-      const r = fn();
-      if (r instanceof Promise) r.catch(fail(where, channelId));
+      const r = withSpan("bot.handler", { "bot.handler": where, "joystick.channel.id": channelId }, () => fn());
+      if (r instanceof Promise) r.then(timed, (e) => (timed(), fail(where, channelId)(e)));
+      else timed();
     } catch (e) {
+      timed();
       fail(where, channelId)(e);
     }
   }
@@ -203,31 +219,34 @@ export function createPipeline<S extends SettingsSchema>(def: BotDefinition<S, a
     const user = chat.username.toLowerCase();
     const privileged = chat.roles.mod;
 
-    if (rt.store.blocks.has(ch, chat.username)) return;
-    if (rt.store.channels.get(ch).paused) return;
-    if (!hasRole(chat.roles, spec.who ?? "everyone")) return;
+    // `verb` is one of the bot's own verbs or "help" by now, never what the viewer typed.
+    const outcome = (o: CommandOutcome) => metrics.command(verb, o);
+    if (rt.store.blocks.has(ch, chat.username)) return outcome("blocked");
+    if (rt.store.channels.get(ch).paused) return outcome("paused");
+    if (!hasRole(chat.roles, spec.who ?? "everyone")) return outcome("not_allowed");
 
     const settings = rt.settingsFor(ch) as Record<string, unknown>;
     const key = `${ch}:${verb}`;
     // Mods skip viewer cooldowns, but a rogue or hijacked mod account still can't make the bot flood chat.
-    if (privileged && !modLimit.allow(`${key}:${user}`, MOD_COMMANDS_PER_MINUTE)) return;
+    if (privileged && !modLimit.allow(`${key}:${user}`, MOD_COMMANDS_PER_MINUTE)) return outcome("mod_limit");
     if (!privileged) {
       // Cooldown first, so one viewer spamming a command can't use up the whole channel's budget.
       const cooldown = Number(settings[`cooldown:${verb}`] ?? spec.cooldown ?? 0);
-      if (cooldowns.hit(`${key}:${user}`, cooldown)) return;
+      if (cooldowns.hit(`${key}:${user}`, cooldown)) return outcome("cooldown");
       const perMinute = Number(settings.channelCommandsPerMinute ?? 20);
-      if (spec.channelLimit !== false && !channelLimit.allow(ch, perMinute)) return;
+      if (spec.channelLimit !== false && !channelLimit.allow(ch, perMinute)) return outcome("channel_limit");
     }
-    if (cooldowns.hit(`${key}:channel`, spec.channelCooldown ?? 0)) return;
+    if (cooldowns.hit(`${key}:channel`, spec.channelCooldown ?? 0)) return outcome("cooldown");
 
     stats.commands++;
     // A command sent in a message that isn't public is never answered in public chat.
     const publicOk = isPublic(chat);
     const whisper = (text: string) => whisperOrChat(ch, chat.username, publicOk, text);
-    if (verb === "help") return whisperOrChat(ch, chat.username, publicOk, ...helpText(chat));
+    if (verb === "help") return outcome("help"), whisperOrChat(ch, chat.username, publicOk, ...helpText(chat));
 
     const parsed = parseArgs(spec, tokens);
-    if (!parsed) return whisper(`${def.info.emoji} Usage: ${usage(word, verb, spec, "chat")}`);
+    if (!parsed) return outcome("bad_arguments"), whisper(`${def.info.emoji} Usage: ${usage(word, verb, spec, "chat")}`);
+    outcome("ran");
 
     const base = rt.channel(ch);
     const mode: ReplyMode = defaultReply(verb, spec) ?? "whisper";
@@ -279,7 +298,8 @@ export function createPipeline<S extends SettingsSchema>(def: BotDefinition<S, a
         log.info("event.shape", "tip event shape", { type: "tip", shape: describe(ev) });
       }
       if (tip) {
-        if (!rt.store.seen(tip.eventId)) return void stats.tips_dup++;
+        if (!rt.store.seen(tip.eventId)) return void (stats.tips_dup++, metrics.duplicate("tipped"));
+        metrics.event("tipped");
         // A test tip moved no tokens: it never counts, it only reaches bots that show it (onTestTip).
         if (tip.test) {
           stats.tips_test++;
@@ -300,14 +320,16 @@ export function createPipeline<S extends SettingsSchema>(def: BotDefinition<S, a
       const chat = parseChat(ev);
       if (chat) {
         // A message delivered twice (two connections, or a replay after a reconnect) must not run a command twice.
-        if (!rt.store.seen(chat.eventId)) return void stats.chats_dup++;
+        if (!rt.store.seen(chat.eventId)) return void (stats.chats_dup++, metrics.duplicate("new_message"));
         stats.chats++;
+        metrics.event("new_message");
         return handleChat(chat);
       }
 
       const edit = parseChatEdit(ev);
       if (edit) {
         stats.chat_edits++;
+        metrics.event("edit_message");
         logRaw("edit_message", ev);
         // An edit never runs a command: a bot acts on what was first sent. Bots that keep viewer text can follow edits.
         const onChatEdit = def.onChatEdit;
@@ -319,6 +341,7 @@ export function createPipeline<S extends SettingsSchema>(def: BotDefinition<S, a
       const presence = parsePresence(ev);
       if (presence) {
         stats.presence++;
+        metrics.event(presence.joined ? "enter_stream" : "leave_stream");
         logRaw(presence.joined ? "enter_stream" : "leave_stream", ev);
         const onPresence = def.onPresence;
         if (onPresence) run("onPresence", presence.channelId, () => onPresence(rt.channel(presence.channelId), presence));
@@ -328,13 +351,15 @@ export function createPipeline<S extends SettingsSchema>(def: BotDefinition<S, a
       const other = parseStreamEvent(ev);
       if (other) {
         logRaw(other.type, ev);
-        if (!rt.store.seen(other.eventId)) return;
+        if (!rt.store.seen(other.eventId)) return void metrics.duplicate(other.type);
         stats.stream_events++;
+        metrics.event(other.type);
         const onStreamEvent = def.onStreamEvent;
         if (onStreamEvent) run("onStreamEvent", other.channelId, () => onStreamEvent(rt.channel(other.channelId), other));
         return;
       }
       stats.unknown_events++;
+      metrics.event("unknown");
     },
     /** Joystick refused an action (counted for the heartbeat; the gateway logs the reason). */
     countGatewayError() {
