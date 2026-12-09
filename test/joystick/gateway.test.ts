@@ -182,3 +182,146 @@ test("a rejected refresh token alone doesn't delete an install: Joystick is aske
   expect(dead.revoked()).toBe(1);
   expect(FakeSocket.all).toHaveLength(0);
 });
+
+// ---------- found by review of the first fixes ----------
+
+test("a failed store followed by another refresh still ends with the newest tokens stored, against what the store really holds", async () => {
+  const { openDb } = await import("../../src/storage/db");
+  const { createStore } = await import("../../src/storage/store");
+  const { tokenChannel } = await import("../../src/joystick/oauth");
+  const jwt = (n: number) => `x.${Buffer.from(JSON.stringify({ channel_id: "ch", n })).toString("base64url")}.y`;
+  const store = createStore(openDb(":memory:", {}), { now: () => 1 }, tokenChannel);
+  const row = store.installs.save({ accessToken: jwt(1), refreshToken: "refresh-1", expiresAt: Date.now() + 1000 });
+  let n = 1;
+  let busy = true;
+  const oauth = { refresh: async () => (n++, { accessToken: jwt(n), refreshToken: `refresh-${n}`, expiresAt: Date.now() + 1000, scope: null }) } as unknown as OAuth;
+  const { gw, logged } = gateway({
+    install: row as GatewayInstall,
+    oauth,
+    saveTokens: (id, tokens, stored) => {
+      if (busy) throw new Error("SQLITE_BUSY");
+      return store.installs.rotate(id, tokens, stored);
+    },
+  });
+  gw.start();
+  await Bun.sleep(10); // refresh-2 issued; storing it fails
+  await gw.token(true); // refresh-3 issued before any retry; storing fails again
+  expect(store.installs.byChannel("ch")!.refreshToken).toBe("refresh-1");
+  expect(logged("gateway.token_saved")).toHaveLength(0); // nothing claimed to be stored
+
+  busy = false;
+  (gw as any).saveUnsaved();
+  expect(store.installs.byChannel("ch")!.refreshToken).toBe("refresh-3"); // what Joystick now expects
+  expect(logged("gateway.token_saved")).toHaveLength(1);
+  expect(logged("gateway.token_store_mismatch")).toHaveLength(0);
+
+  await gw.token(true); // and the next refresh replaces refresh-3, not something older
+  expect(store.installs.byChannel("ch")!.refreshToken).toBe("refresh-4");
+  gw.stop();
+});
+
+test("stopping makes one last attempt to store tokens that couldn't be stored, and `settled` waits for a refresh in flight", async () => {
+  let release!: () => void;
+  const answered = new Promise<void>((r) => (release = r));
+  const stored: string[] = [];
+  const oauth = { refresh: async () => (await answered, fresh(2)) } as unknown as OAuth;
+  const { gw } = gateway({ install: install({ expiresAt: Date.now() + 1000 }), oauth, saveTokens: (_id, tokens) => void stored.push(tokens.refreshToken) });
+  gw.start();
+  await Bun.sleep(5);
+  gw.stop();
+  const settled = gw.settled();
+  let done = false;
+  void settled.then(() => (done = true));
+  await Bun.sleep(10);
+  expect(done).toBe(false); // Joystick hasn't answered yet: not settled
+  release();
+  await settled;
+  expect(stored).toEqual(["refresh-2"]);
+});
+
+test("a rejected refresh token is presented once, not on every call; when Joystick then refuses the access token, the install is revoked", async () => {
+  let refreshes = 0;
+  let introspections = 0;
+  const oauth = {
+    refresh: async () => (refreshes++, Promise.reject(revoked())),
+    introspect: async () => (introspections++, { active: true }),
+  } as unknown as OAuth;
+  const { gw, revoked: revokedCalls, logged } = gateway({ install: install({ expiresAt: Date.now() + 1000 }), oauth });
+  gw.start();
+  await Bun.sleep(10);
+  expect(refreshes).toBe(1);
+  for (let i = 0; i < 5; i++) expect(await gw.token()).toBe("access-1"); // REST carries on with the token it has
+  expect(refreshes).toBe(1);
+  expect(logged("gateway.refresh_token_rejected")).toHaveLength(1);
+  expect(revokedCalls()).toBe(0);
+
+  // Joystick closes the socket as unauthorized: the access token is dead too.
+  const ws = FakeSocket.all.at(-1)!;
+  ws.subscribe();
+  ws.readyState = 3;
+  ws.closed = true;
+  ws.onclose!({ code: 4401, reason: "unauthorized" });
+  await Bun.sleep(10);
+  expect(revokedCalls()).toBe(1);
+  expect(refreshes).toBe(1); // still not presented again
+  expect(introspections).toBe(1); // and 4401 needed no second opinion
+  await Bun.sleep(1200);
+  expect(open()).toHaveLength(0); // stopped for good: no reconnect
+});
+
+test("if removing a revoked install fails, nothing ends the process and the gateway keeps going until it can", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (e: unknown) => void unhandled.push(e);
+  process.on("unhandledRejection", onUnhandled);
+  let databaseBusy = true;
+  let removed = 0;
+  const oauth = { refresh: async () => Promise.reject(revoked()), introspect: async () => ({ active: false }) } as unknown as OAuth;
+  const { gw, logged } = gateway({
+    oauth,
+    onRevoked: () => {
+      if (databaseBusy) throw new Error("database is locked");
+      removed++;
+    },
+  });
+  gw.start();
+  await Bun.sleep(0);
+  const first = FakeSocket.all[0]!;
+  first.subscribe();
+  first.readyState = 3;
+  first.closed = true;
+  first.onclose!({ code: 4401, reason: "unauthorized" });
+  await Bun.sleep(20);
+  expect(logged("gateway.revoke_failed")).toHaveLength(1);
+  expect(removed).toBe(0);
+  await Bun.sleep(1200); // it reconnects (and Joystick will refuse it again)
+  expect(open()).toHaveLength(1);
+
+  databaseBusy = false;
+  const second = open()[0]!;
+  second.readyState = 3;
+  second.closed = true;
+  second.onclose!({ code: 4401, reason: "unauthorized" });
+  await Bun.sleep(20);
+  expect(removed).toBe(1);
+  process.off("unhandledRejection", onUnhandled);
+  expect(unhandled).toEqual([]);
+});
+
+test("calls to Joystick's OAuth endpoints carry a time limit, and what they report is only a status and a plain error code", async () => {
+  const { createOAuth } = await import("../../src/joystick/oauth");
+  const { JoystickApiError } = await import("../../src/joystick/http");
+  const signals: (AbortSignal | null | undefined)[] = [];
+  const oauth = createOAuth({ clientId: "i", clientSecret: "s", publicUrl: "http://localhost" }, ["chat:read"], async (_url, init) => {
+    signals.push(init?.signal);
+    return new Response(JSON.stringify({ active: true, access_token: "a", refresh_token: "r", expires_in: 10 }), { status: 200 });
+  });
+  await oauth.refresh("r");
+  await oauth.introspect("a");
+  await oauth.revoke("r");
+  expect(signals.every((s) => s instanceof AbortSignal)).toBe(true);
+
+  expect(new TokenError(400, '{"error":"viewer Zelda said <script>"}').code).toBeNull();
+  expect(new TokenError(400, '{"error":"viewer Zelda said <script>"}').message).toBe("Token request failed: 400");
+  expect(new TokenError(400, '{"error":"invalid_grant"}').isRevoked).toBe(true);
+  expect(new JoystickApiError(422, JSON.stringify({ errors: { "viewer Zelda said <script>": ["x"], user: ["y"] } }), "POST", "/chat/messages").message).toBe("Joystick API POST /chat failed: 422 (user)");
+});

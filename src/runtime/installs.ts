@@ -112,7 +112,7 @@ export function createInstalls(o: InstallsOptions) {
     const gw: Gateway = new Gateway({
       install,
       oauth,
-      saveTokens: (id, tokens, used) => void store.installs.rotate(id, tokens, used),
+      saveTokens: (id, tokens, stored) => store.installs.rotate(id, tokens, stored),
       tag: o.tag,
       log,
       onConnected: () => outboxes.get(gw)?.resume(),
@@ -125,7 +125,8 @@ export function createInstalls(o: InstallsOptions) {
         o.onEvent(ev);
       },
       onRevoked: () => {
-        // Streamer revoked access: forget their tokens, as a privacy policy will promise.
+        // Streamer revoked access: forget their tokens, as a privacy policy will promise. This comes first and may
+        // throw (a busy database): nothing else has changed then, and the gateway tries again later.
         store.installs.remove(install.id);
         gateways.delete(install.id);
         outboxes.get(gw)?.clear();
@@ -196,6 +197,11 @@ export function createInstalls(o: InstallsOptions) {
     stopAll() {
       for (const gw of gateways.values()) stopGateway(gw);
     },
+    /**
+     * Settles when no token refresh is still waiting on Joystick and every refreshed token has been stored. A stopping
+     * bot waits for this before it closes the database: a token refreshed but not stored is a lost install.
+     */
+    settled: () => Promise.allSettled([...[...gateways.values()].map((gw) => gw.settled()), ...refreshing.values()]).then(() => undefined),
   };
 }
 

@@ -20,9 +20,10 @@ export type GatewayOptions = {
   /**
    * Stores the install's new tokens after a refresh, before the new token is used. `usedRefreshToken` is the one the
    * refresh spent: store the new tokens only if that is still what's stored, so a reinstall's newer tokens are never
-   * overwritten. May throw; the gateway keeps the tokens in memory and tries again.
+   * overwritten. Return false when nothing was stored for that reason. May throw; the gateway keeps the tokens in memory
+   * and tries again.
    */
-  saveTokens: (installId: number, tokens: Tokens, usedRefreshToken: string) => void;
+  saveTokens: (installId: number, tokens: Tokens, storedRefreshToken: string) => boolean | void;
   tag: string;
   /** The bot's logger; the gateway adds `install=<id>` to every line. Defaults to one named after `tag`. */
   log?: Logger;
@@ -56,11 +57,19 @@ export class Gateway {
   private watchdog?: ReturnType<typeof setInterval>;
   /** The reconnect that is waiting out its backoff, if any. Only ever one. */
   private reconnect?: ReturnType<typeof setTimeout>;
-  /** Refreshed tokens that couldn't be stored yet (the disk was full, the database busy). */
-  private unsaved?: { tokens: Tokens; used: string };
+  /** The refresh token the store holds, as far as this gateway knows: what a save must find there to replace it. */
+  private stored: string;
+  /** Refreshed tokens that couldn't be stored yet (the disk was full, the database busy). Always the newest. */
+  private unsaved?: Tokens;
+  /**
+   * Joystick refused this install's refresh token. It is not presented again: presenting a dead token over and over
+   * helps nobody, and the access token decides from here whether the install is still alive.
+   */
+  private refreshRejected = false;
 
   constructor(private o: GatewayOptions) {
     this.install = o.install;
+    this.stored = o.install.refreshToken;
     this.log = (o.log ?? createLogger(o.tag)).child({ install: o.install.id });
   }
 
@@ -102,6 +111,25 @@ export class Gateway {
     clearTimeout(this.reconnect);
     this.reconnect = undefined;
     this.ws?.close();
+    // The watchdog that would have retried a failed save is gone: one last try now.
+    try {
+      this.saveUnsaved();
+    } catch {}
+  }
+
+  /**
+   * Settles when this gateway has nothing left to store: a refresh that was in flight has been answered and its tokens
+   * saved. A stopping bot waits for this before it closes the database.
+   */
+  async settled(): Promise<void> {
+    try {
+      await this.refreshing;
+    } catch {
+      // A failed refresh changed nothing.
+    }
+    try {
+      this.saveUnsaved();
+    } catch {}
   }
 
   /** A current access token for REST calls, refreshed first if it's close to expiry (or `force`d after a 401). */
@@ -110,55 +138,86 @@ export class Gateway {
     return this.install.accessToken;
   }
 
-  /** Returns true if the install was revoked and the gateway has stopped. */
-  private async refreshFailed(e: unknown): Promise<boolean> {
+  /**
+   * A refresh failed. Returns true if the install turned out to be revoked and the gateway has stopped.
+   * `accessTokenRejected`: Joystick has itself just refused the access token (a 4401 close, a 401 answer).
+   */
+  private async refreshFailed(e: unknown, accessTokenRejected = false): Promise<boolean> {
     // A gateway stopped meanwhile (e.g. replaced by a reinstall) must not revoke or touch the new install.
     if (this.stopped) return true;
-    if (e instanceof TokenError && e.isRevoked) {
-      // Joystick refused the refresh token. That is what a revoked install looks like, but also what a lost token
-      // looks like (the newest one never reached the disk, or the database was restored from a backup). Deleting an
-      // install hides a channel's data and kills its control link, so ask first whether its access token is dead too.
-      let accessTokenWorks: boolean | null = null;
+    if (!(e instanceof TokenError && e.isRevoked)) {
+      this.o.onRefresh?.("failed");
+      this.log.error("gateway.token_refresh_failed", "token refresh failed", {}, e);
+      return false;
+    }
+    // Joystick refused the refresh token. That is what a revoked install looks like, but also what a lost token looks
+    // like (the newest one never reached the disk, or the database was restored from a backup). Deleting an install
+    // hides a channel's data and kills its control link, so it takes Joystick refusing the access token as well.
+    const first = !this.refreshRejected;
+    this.refreshRejected = true;
+    let accessTokenWorks: boolean | null = accessTokenRejected ? false : null;
+    if (accessTokenWorks === null) {
       try {
         accessTokenWorks = (await this.o.oauth.introspect(this.install.accessToken)).active;
       } catch {
         // Couldn't ask: not known either way.
       }
       if (this.stopped) return true;
-      if (accessTokenWorks === false) {
-        this.o.onRefresh?.("revoked");
-        this.stop();
+    }
+    if (accessTokenWorks === false) {
+      try {
         this.o.onRevoked();
-        return true;
+      } catch (err) {
+        // The install couldn't be removed (the database was busy). Nothing is half-done: this gateway carries on, and
+        // the next time Joystick refuses its token the removal is tried again.
+        this.o.onRefresh?.("failed");
+        this.log.error("gateway.revoke_failed", "the install is revoked but couldn't be removed; it will be tried again", {}, err);
+        return false;
       }
-      this.o.onRefresh?.("failed");
+      this.o.onRefresh?.("revoked");
+      this.stop();
+      return true;
+    }
+    this.o.onRefresh?.("failed");
+    if (first)
       this.log.error(
         "gateway.refresh_token_rejected",
         accessTokenWorks
           ? "Joystick rejected the refresh token but the access token still works: the install will stop working when that expires, and the streamer will have to install the bot again"
-          : "Joystick rejected the refresh token, and couldn't be asked whether the install is still valid: keeping it for now",
+          : "Joystick rejected the refresh token, and couldn't be asked whether the install is still valid: keeping it until Joystick refuses its access token",
         { access_token_expires_in_s: Math.round((this.install.expiresAt - Date.now()) / 1000) },
       );
-      return false;
-    }
-    this.o.onRefresh?.("failed");
-    this.log.error("gateway.token_refresh_failed", "token refresh failed", {}, e);
     return false;
   }
 
-  /** Stores refreshed tokens. If that fails they stay in memory, the failure is logged once, and it is tried again. */
-  private save(tokens: Tokens, used: string) {
+  /**
+   * Stores refreshed tokens, replacing what this gateway last knew to be stored. If storing throws, the tokens stay
+   * in memory, the failure is logged once, and it is tried again (every 5 seconds, when stopping, and before a bot
+   * closes its database). Whatever happens in between, it is always the newest tokens that get stored, against the
+   * token the store really holds.
+   */
+  private save(tokens: Tokens) {
+    let written: boolean | void;
     try {
-      this.o.saveTokens(this.install.id, tokens, used);
-      if (this.unsaved) this.log.info("gateway.token_saved", "refreshed tokens stored after an earlier failure");
-      this.unsaved = undefined;
+      written = this.o.saveTokens(this.install.id, tokens, this.stored);
     } catch (e) {
       if (!this.unsaved) this.log.error("gateway.token_save_failed", "couldn't store the refreshed tokens: they are kept in memory and storing is retried; if the bot stops before it succeeds, this install is lost", {}, e);
-      this.unsaved = { tokens, used };
+      this.unsaved = tokens;
+      return;
     }
+    const retried = !!this.unsaved;
+    this.unsaved = undefined;
+    if (written === false) {
+      // The store holds some other refresh token than the one this gateway replaced. After a reinstall that is right
+      // (this gateway was stopped and the newer tokens must stay). Otherwise something else changed the row.
+      if (!this.stopped) this.log.error("gateway.token_store_mismatch", "the stored tokens are not the ones this connection last saved: the refreshed tokens were NOT stored");
+      return;
+    }
+    this.stored = tokens.refreshToken;
+    if (retried) this.log.info("gateway.token_saved", "refreshed tokens stored after an earlier failure");
   }
   private saveUnsaved() {
-    if (this.unsaved) this.save(this.unsaved.tokens, this.unsaved.used);
+    if (this.unsaved) this.save(this.unsaved);
   }
 
   /**
@@ -175,19 +234,26 @@ export class Gateway {
   /** Refreshes the token when due. Concurrent callers share one refresh, so a refresh token is never used twice. */
   private ensureFresh(force = false): Promise<void> {
     if (!force && this.install.expiresAt - Date.now() > REFRESH_EARLY_MS) return Promise.resolve();
+    if (this.refreshRejected) {
+      // Not presented again. Asked for because the token is merely due: carry on with the one there is. Asked for
+      // because Joystick refused the access token: that, with the refresh token already refused, is a revoked install.
+      if (!force) return Promise.resolve();
+      const dead = new TokenError(400, '{"error":"invalid_grant"}');
+      void this.refreshFailed(dead, true).catch((e) => this.log.error("gateway.unexpected", "gateway housekeeping failed", {}, e));
+      return Promise.reject(dead);
+    }
     this.refreshing ??= this.refreshNow().finally(() => (this.refreshing = undefined));
     return this.refreshing;
   }
 
   private async refreshNow() {
-    const used = this.install.refreshToken;
-    const t = await this.o.oauth.refresh(used);
+    const t = await this.o.oauth.refresh(this.install.refreshToken);
     const tokens = { accessToken: t.accessToken, refreshToken: t.refreshToken, expiresAt: t.expiresAt };
-    // Joystick has retired `used` by now: these are the only tokens that work. They are kept and stored even if this
-    // connection was stopped while Joystick was answering (a shutdown, a reinstall); `saveTokens` leaves a reinstall's
-    // newer tokens alone.
+    // Joystick has retired the token just presented: these are the only tokens that work now. They are kept and
+    // stored even if this connection was stopped while Joystick was answering (a shutdown, a reinstall); `saveTokens`
+    // leaves a reinstall's newer tokens alone.
     this.install = { ...this.install, ...tokens };
-    this.save(tokens, used);
+    this.save(tokens);
     if (this.stopped) return;
     const scope = t.scope ?? tokenScope(t.accessToken);
     if (scope) this.o.onScope?.(scope);
@@ -262,7 +328,7 @@ export class Gateway {
       }
     };
 
-    ws.onclose = async (e) => {
+    ws.onclose = (e) => {
       // Only the current socket's close counts, and only once: a socket that was replaced, or whose close was already
       // handled, must not schedule a second reconnect.
       if (this.ws !== ws) return;
@@ -271,26 +337,43 @@ export class Gateway {
       this.subscribed = false;
       this.connectedAt = 0;
       if (this.stopped) return;
-      this.o.onDisconnected?.(e.code);
-      if (e.code === 4401) {
-        this.log.warn("gateway.unauthorized", "unauthorized, refreshing token", { code: e.code });
-        try {
-          await this.ensureFresh(true);
-        } catch (err) {
-          if (await this.refreshFailed(err)) return; // revoked: tokens deleted, stop for good
-        }
-        if (this.stopped) return;
-      }
-      const delay = e.code === 4000 ? 0 : Math.min(30_000, 1000 * 2 ** this.retries++);
-      // 4000 is this client's own close after a token refresh; anything else is an unplanned disconnect.
-      const fields = { code: e.code, reason: e.reason || undefined, connected_s: connectedFor, reconnect_ms: delay, retries: this.retries };
-      if (e.code === 4000) this.log.info("gateway.disconnected", `socket closed (${e.code}); reconnecting in ${delay}ms`, fields);
-      else this.log.warn("gateway.disconnected", `socket closed (${e.code}); reconnecting in ${delay}ms`, fields);
-      clearTimeout(this.reconnect);
-      this.reconnect = setTimeout(() => this.connect(), delay);
+      void this.closed(e.code, e.reason, connectedFor).catch((err) => {
+        // Whatever went wrong deciding what to do about the close, the gateway must not be left with no socket and no
+        // reconnect waiting.
+        this.log.error("gateway.unexpected", "handling a closed socket failed; reconnecting", {}, err);
+        this.scheduleReconnect(Math.min(30_000, 1000 * 2 ** this.retries++));
+      });
     };
 
     ws.onerror = () => {}; // onclose handles reconnects
+  }
+
+  /** What to do about a socket that closed: refresh the token if Joystick refused it, then reconnect after a wait. */
+  private async closed(code: number, reason: string, connectedFor: number | undefined) {
+    this.o.onDisconnected?.(code);
+    if (code === 4401) {
+      this.log.warn("gateway.unauthorized", "unauthorized, refreshing token", { code });
+      try {
+        await this.ensureFresh(true);
+      } catch (err) {
+        // Joystick has refused the access token (that is what 4401 says). If it refuses the refresh token too, the
+        // install is revoked: tokens deleted, stop for good.
+        if (await this.refreshFailed(err, true)) return;
+      }
+      if (this.stopped) return;
+    }
+    const delay = code === 4000 ? 0 : Math.min(30_000, 1000 * 2 ** this.retries++);
+    // 4000 is this client's own close after a token refresh; anything else is an unplanned disconnect.
+    const fields = { code, reason: reason || undefined, connected_s: connectedFor, reconnect_ms: delay, retries: this.retries };
+    if (code === 4000) this.log.info("gateway.disconnected", `socket closed (${code}); reconnecting in ${delay}ms`, fields);
+    else this.log.warn("gateway.disconnected", `socket closed (${code}); reconnecting in ${delay}ms`, fields);
+    this.scheduleReconnect(delay);
+  }
+
+  private scheduleReconnect(delay: number) {
+    if (this.stopped) return;
+    clearTimeout(this.reconnect);
+    this.reconnect = setTimeout(() => this.connect(), delay);
   }
 
   /**
