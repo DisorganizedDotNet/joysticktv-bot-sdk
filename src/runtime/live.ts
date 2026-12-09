@@ -18,14 +18,25 @@ export type LiveOptions = {
 
 export function createLive(o: LiveOptions) {
   const { log } = o;
+  /** What is known right now. A channel is missing while it's unknown (not asked yet, or Joystick didn't answer). */
   const live = new Map<string, boolean>();
+  /**
+   * What the bot last heard, from an event or from Joystick's status. It outlives a failed check, so one answer that
+   * doesn't arrive can't make the next one look like news.
+   */
+  const heard = new Map<string, boolean>();
+  /** When the last start or end event arrived, so an answer asked for before it can be told from one asked after. */
+  const eventAt = new Map<string, number>();
   const checking = new Set<string>();
 
-  /** A stream-status answer from Joystick (or a test). */
-  function apply(channelId: string, now: boolean) {
-    const changed = live.get(channelId) !== now;
+  /** A stream-status answer from Joystick (or a test), asked for at `askedAt`. */
+  function apply(channelId: string, now: boolean, askedAt = Date.now()) {
+    // A start or end event that arrived after the question was asked is newer than this answer.
+    if ((eventAt.get(channelId) ?? 0) > askedAt) return;
+    const changed = heard.get(channelId) !== now;
     if (changed) log.info("live.status", now ? "live" : "offline", { channel: channelId });
     live.set(channelId, now);
+    heard.set(channelId, now);
     if (changed) o.onChange(channelId, now);
   }
 
@@ -33,15 +44,23 @@ export function createLive(o: LiveOptions) {
   async function check(channelId: string) {
     if (checking.has(channelId)) return;
     checking.add(channelId);
+    const askedAt = Date.now();
     try {
       const r = await o.ask(channelId);
-      if (typeof r?.live === "boolean") apply(channelId, r.live);
-      else live.delete(channelId);
+      if (typeof r?.live === "boolean") apply(channelId, r.live, askedAt);
+      else {
+        live.delete(channelId);
+        log.warn("live.check_failed", "stream status answer had no `live`", { channel: channelId });
+      }
     } catch (e) {
       // Unknown, not guessed: bots fall back to their own judgment until Joystick answers again.
       live.delete(channelId);
       log.warn("live.check_failed", "stream status check failed", { channel: channelId, detail: e instanceof Error ? e.message.slice(0, 200) : "error" });
-      if (e instanceof JoystickApiError && /not been installed/i.test(e.body)) await o.onNotInstalled(channelId);
+      try {
+        if (e instanceof JoystickApiError && /not been installed/i.test(e.body)) await o.onNotInstalled(channelId);
+      } catch (err) {
+        log.error("live.uninstall_check_failed", "couldn't follow up a 'not installed' answer", { channel: channelId }, err);
+      }
     } finally {
       checking.delete(channelId);
     }
@@ -52,12 +71,25 @@ export function createLive(o: LiveOptions) {
     check,
     /** What is known: true, false, or null while unknown. */
     now: (channelId: string) => live.get(channelId) ?? null,
-    /** A start or end event said so (or a test): no catch-up is needed, the bot heard the event itself. */
+    /**
+     * A start or end event said so: the bot heard it itself, so no catch-up is needed. `null` (tests) forgets
+     * everything about the channel, as a restart does.
+     */
     set(channelId: string, value: boolean | null) {
-      if (value === null) live.delete(channelId);
-      else live.set(channelId, value);
+      if (value === null) {
+        live.delete(channelId);
+        heard.delete(channelId);
+        return;
+      }
+      live.set(channelId, value);
+      heard.set(channelId, value);
+      eventAt.set(channelId, Date.now());
     },
-    forget: (channelId: string) => void live.delete(channelId),
+    forget(channelId: string) {
+      live.delete(channelId);
+      heard.delete(channelId);
+      eventAt.delete(channelId);
+    },
   };
 }
 

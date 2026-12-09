@@ -166,8 +166,8 @@ export type BotDefinition<S extends SettingsSchema, V extends Verbs = Verbs> = {
   onTestTip?(ctx: ChannelCtx<S>, tip: Tip): void;
   /**
    * Joystick's stream status (checked every minute) says the channel is live or offline when the bot didn't hear a
-   * start or end event for it: the first check after the bot restarts, a start or end event sent while it
-   * was down, or the first answer after a failed check. Not called when an event already said so. A bot that tracks
+   * start or end event for it: the first check after the bot restarts, or a start or end event it missed. Not called
+   * when an event already said so, nor when a check fails and the next one says what was already known. A bot that tracks
    * streams catches up here: live with no stream open, open one; offline with one open, end it. It must do nothing
    * when it already agrees (a restart mid-stream finds its stream still open in the database).
    */

@@ -40,6 +40,20 @@ export function createStore(db: SdkDb, clock: Clock, channelOf: (accessToken: st
       byChannel: (channelId: string): Install | undefined =>
         db.select().from(installs).where(eq(installs.channelId, channelId)).orderBy(desc(installs.id)).get(),
       update: (id: number, t: Tokens) => db.update(installs).set(t).where(eq(installs.id, id)).run(),
+      /**
+       * Stores the tokens a refresh returned, but only if the stored refresh token is still the one that refresh used.
+       * If the install was approved again meanwhile, its newer tokens stay. Returns whether anything was written.
+       */
+      rotate(id: number, t: Tokens, usedRefreshToken: string): boolean {
+        return (
+          db
+            .update(installs)
+            .set(t)
+            .where(and(eq(installs.id, id), eq(installs.refreshToken, usedRefreshToken)))
+            .returning({ id: installs.id })
+            .all().length > 0
+        );
+      },
       remove: (id: number) => db.delete(installs).where(eq(installs.id, id)).run(),
       /** Fills channel_id on older rows and drops duplicate installs of a channel, keeping the newest. */
       tidy() {
