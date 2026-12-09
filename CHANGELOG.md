@@ -13,3 +13,12 @@ First version as its own package.
 - Storage: one SQLite file per bot. The SDK migrates its own tables; a bot's migrations are its own and optional.
 - Telemetry: JSON logs, OpenTelemetry traces and metrics, an error hook, OpenFeature flags.
 - Testing: an in-memory bot with a fake clock and captured chat.
+
+After an audit (four independent reviews and an end-to-end run against a fake Joystick):
+
+- Tips are stored before they are handled, handled all-or-nothing, and retried when handling fails.
+- A gateway never holds two sockets; a rejected subscription reconnects; refreshed tokens are always kept; an install
+  is deleted only when Joystick confirms both of its tokens are dead.
+- Request bodies are capped; Joystick errors no longer carry paths or answers into logs; an error hook can't end the
+  process; declined whispers fall back; the test routes refuse a public address; the rate limiter is bounded.
+- `drizzle-orm`, `elysia`, `@opentelemetry/api` and `@openfeature/server-sdk` are peer dependencies.

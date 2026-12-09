@@ -38,13 +38,19 @@ import { createBot, defineCommands } from "joysticktv-bot-sdk";
 
 createBot({
   info: { name: "Ping", slug: "ping", command: "ping", emoji: "🏓", operatorName: "You", contactEmail: "you@example.com" },
-  scopes: ["chat:read", "chat:write"],
+  scopes: ["chat:read", "chat:write", "stream:read"],
   commands: defineCommands({ status: { what: "Answers pong", reply: "chat" } }, { overlay: false }),
   handlers: { status: (ctx) => ctx.reply("pong") },
 }).start();
 ```
 
 A viewer who types `!ping` gets `pong`.
+
+Scopes the SDK itself relies on: `stream:read` (tips, stream start and end, and the live check it makes every minute)
+and `chat:whisper:write` (control links and private replies; without it they fall back to chat or a hint).
+
+The streamer's install ends on `/installed`, and their control link opens `/control`. Those are pages of your bot's
+own site: point `webDist` at a built static site that has them, or those addresses answer "Not found".
 
 The bot reads its settings from the environment:
 
@@ -54,6 +60,10 @@ The bot reads its settings from the environment:
 | `PUBLIC_URL` | Where the bot is reachable. Set the application's redirect URL to `<PUBLIC_URL>/callback` |
 | `PORT` | Port to listen on (default 3000) |
 | `DB_PATH` | The SQLite file (default `<slug>.sqlite`) |
+| `MAX_REQUEST_BODY_BYTES` | Largest request body the web server reads (default 65536) |
+| `SEND_INTERVAL_MS`, `SEND_QUEUE_MAX` | Pacing of outgoing chat per channel (default one message per 2000 ms, 5 command replies waiting) |
+| `API_REQUESTS_PER_MINUTE` | Web requests allowed per visitor (default 240) |
+| `ENABLE_TEST_ROUTES` | `true` adds routes that fake tips and chat. Refused unless `PUBLIC_URL` is a local address |
 
 The bot keeps its data in one SQLite file. The SDK creates and updates its own tables there; a bot's own tables are
 optional ([docs/migrations.md](docs/migrations.md)).

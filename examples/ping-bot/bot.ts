@@ -7,7 +7,7 @@ import { createBot, defineCommands } from "joysticktv-bot-sdk";
 
 createBot({
   info: { name: "Ping", slug: "ping", command: "ping", emoji: "🏓", operatorName: "You", contactEmail: "you@example.com" },
-  scopes: ["chat:read", "chat:write"],
+  scopes: ["chat:read", "chat:write", "stream:read"],
   commands: defineCommands({ status: { what: "Answers pong", reply: "chat" } }, { overlay: false }),
   handlers: { status: (ctx) => ctx.reply("pong") },
 }).start();

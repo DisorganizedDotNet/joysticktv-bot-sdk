@@ -1,7 +1,8 @@
 # The database and migrations
 
-A bot has one SQLite file. The SDK keeps four tables in it (`installs`, `channel_settings`, `blocked_users`,
-`seen_events`) and a bot may add its own.
+A bot has one SQLite file. The SDK keeps five tables in it (`installs`, `channel_settings`, `blocked_users`,
+`seen_events`, `pending_events`) and a bot may add its own. The file is created readable by the bot's own user only:
+it holds every streamer's tokens.
 
 ## The SDK's tables
 
@@ -13,7 +14,7 @@ The SDK creates and updates its own tables when the bot starts. Its migrations s
 Define them with [Drizzle](https://orm.drizzle.team), generate migrations with Drizzle Kit, and pass the folder:
 
 ```ts
-createBot({ schema: { scores }, migrationsFolder: new URL("../drizzle", import.meta.url).pathname, … });
+createBot({ schema: { scores }, migrationsFolder: `${import.meta.dir}/../drizzle`, … });
 ```
 
 They run after the SDK's and are recorded in Drizzle's own table, so neither set can make Drizzle skip the other.
@@ -24,3 +25,15 @@ Your Drizzle Kit config should list only your own tables. To query the SDK's, im
 
 If a bot's own migrations created the SDK's tables, the SDK adopts them as they are, data included. If those tables are
 older than the SDK's first migration, the bot refuses to start and names the missing columns.
+
+## Tips are never dropped
+
+A tip is written to `pending_events` before your `onTip` runs and removed when it has finished.
+
+- **If `onTip` doesn't return a promise**, it runs in one database transaction, and the chat it queues is held back
+  until that commits. If it throws, nothing it wrote is kept and nothing it said goes out, so it is safe to run again.
+  Your own `db.transaction` nests inside it.
+- **If `onTip` is async**, it can't be made atomic. Write it so that running it twice for one tip does no harm.
+- **A tip whose handler fails** is tried again after 2 seconds, 10 seconds, 1 minute, 5 minutes and 15 minutes. After
+  that the SDK logs `tip.abandoned` with the event id and amount, calls `onError`, and leaves the row in the table.
+- **A tip taken in just before the process stopped** is handled when it starts again.
