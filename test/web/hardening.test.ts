@@ -250,3 +250,99 @@ test("an error hook that returns a rejecting promise-like, not a native Promise,
   expect(unhandled).toEqual([]);
   expect(lines.filter((l) => l.event === "error_hook.failed")).toHaveLength(1);
 });
+
+// ---------- found by the second review ----------
+
+test("with the test routes on, the listening address can only be this machine", () => {
+  const make = (host: string | undefined) => () => createBot({ info: info("host"), scopes: [], ...minimalCommands }, { config: { dbPath: ":memory:", enableTestRoutes: true, publicUrl: "http://localhost:3000", host }, logSink: () => {} });
+  expect(make("0.0.0.0")).toThrow(/HOST/);
+  expect(make("192.168.1.20")).toThrow(/HOST/);
+  for (const ok of [undefined, "127.0.0.1", "::1", "localhost"]) expect(make(ok)).not.toThrow();
+});
+
+test("an existing database that other users can read is pointed out at start", async () => {
+  const { chmodSync } = await import("node:fs");
+  const path = join(tmpdir(), `sdk-mode-warn-${crypto.randomUUID()}.sqlite`);
+  const lines: any[] = [];
+  const open = () => createBot({ info: info("warn"), scopes: [], ...minimalCommands }, { config: { dbPath: path, publicUrl: "http://localhost" }, logSink: (_l, line) => void lines.push(JSON.parse(line)) });
+  open().db.$client.close();
+  expect(lines.filter((l) => l.event === "db.permissions")).toEqual([]); // created private
+  chmodSync(path, 0o644);
+  open().db.$client.close();
+  expect(lines.filter((l) => l.event === "db.permissions")[0]).toMatchObject({ level: "warn", mode: "644" });
+  for (const f of [path, `${path}-wal`, `${path}-shm`]) rmSync(f, { force: true });
+});
+
+test("address keys are bounded and only text counts as an address", () => {
+  expect(limitKey("001.002.003.004")).toBe("1.2.3.4");
+  expect(limitKey("x".repeat(5000)).length).toBeLessThanOrEqual(64);
+  expect(limitKey(Promise.resolve("1.2.3.4"))).toBe("?");
+  expect(limitKey(Object.create(null))).toBe("?");
+});
+
+test("when even the networks' table is full, the remaining newcomers share one budget: some still get in", () => {
+  const limiter = new WindowLimiter(60_000, { now: () => 1_000_000 });
+  for (let i = 0; i < MAX_KEYS; i++) limiter.allow(`a-${i}`, 5);
+  for (let i = 0; i < MAX_KEYS / 10; i++) limiter.allow(`b-${i}`, 5, `net-${i}`);
+  const started = performance.now();
+  let allowed = 0;
+  for (let i = 0; i < 5000; i++) if (limiter.allow(`c-${i}`, 5, `other-net-${i}`)) allowed++;
+  expect(allowed).toBe(5 * 20);
+  expect(performance.now() - started).toBeLessThan(1000); // no rescan of the table per refused newcomer
+  expect(limiter.allow("a-1", 5)).toBe(true); // known visitors are unaffected
+});
+
+test("a REST call made before the bot starts doesn't leave its gateway holding the token that call's refresh retires", async () => {
+  class FakeSocket {
+    static all: FakeSocket[] = [];
+    static OPEN = 1;
+    readyState = 1;
+    onmessage: any;
+    onclose: any;
+    onerror: any;
+    constructor(readonly url: string) {
+      FakeSocket.all.push(this);
+    }
+    send() {}
+    close() {}
+  }
+  const RealSocket = globalThis.WebSocket;
+  globalThis.WebSocket = FakeSocket as any;
+  const presented: string[] = [];
+  const lines: any[] = [];
+  let release!: () => void;
+  const answered = new Promise<void>((r) => (release = r));
+  const port = freePort();
+  const bot = createBot(
+    { info: info("early"), scopes: [], ...minimalCommands },
+    {
+      config: { port, dbPath: ":memory:", publicUrl: "http://localhost", clientId: "i", clientSecret: "s" },
+      logSink: (_l, line) => void lines.push(JSON.parse(line)),
+      fetch: async (url: string, init?: RequestInit) => {
+        if (String(url).includes("/oauth/token")) {
+          presented.push(new URLSearchParams(String(init?.body)).get("refresh_token")!);
+          await answered;
+          return json({ access_token: jwt("ch1") + "2", refresh_token: "refresh-2", expires_in: 864000 });
+        }
+        return json({ live: false });
+      },
+    },
+  );
+  try {
+    bot.rt.store.installs.save({ accessToken: jwt("ch1"), refreshToken: "refresh-1", expiresAt: Date.now() + 1000 });
+    const early = bot.rt.joystickApi("ch1", "GET", "/me/stream"); // the token is due: a refresh starts, with no gateway yet
+    await Bun.sleep(5);
+    bot.start();
+    await Bun.sleep(5);
+    release();
+    await early;
+    await Bun.sleep(20);
+    expect(presented).toEqual(["refresh-1"]); // presented once, not again by the gateway
+    expect(bot.rt.store.installs.byChannel("ch1")!.refreshToken).toBe("refresh-2");
+    expect(FakeSocket.all.at(-1)!.url).toContain(encodeURIComponent(jwt("ch1") + "2")); // connected with the new token
+    expect(lines.filter((l) => l.event === "gateway.token_store_mismatch")).toEqual([]);
+  } finally {
+    bot.stop();
+    globalThis.WebSocket = RealSocket;
+  }
+});

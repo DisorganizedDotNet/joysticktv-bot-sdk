@@ -12,6 +12,8 @@ export function loadConfig(defaults: { dbPath: string }) {
     clientSecret: env.JOYSTICK_CLIENT_SECRET ?? "",
     publicUrl: (env.PUBLIC_URL ?? "http://localhost:3000").replace(/\/$/, ""),
     port: num(env.PORT, 3000),
+    // The address the web server listens on. Unset: every interface, or this machine only when the test routes are on.
+    host: env.HOST || undefined,
     dbPath: env.DB_PATH ?? defaults.dbPath,
     sendIntervalMs: num(env.SEND_INTERVAL_MS, 2000),
     sendQueueMax: num(env.SEND_QUEUE_MAX, 5),

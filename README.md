@@ -59,6 +59,7 @@ The bot reads its settings from the environment:
 | `JOYSTICK_CLIENT_ID`, `JOYSTICK_CLIENT_SECRET` | From the bot's application page on Joystick |
 | `PUBLIC_URL` | Where the bot is reachable. Set the application's redirect URL to `<PUBLIC_URL>/callback` |
 | `PORT` | Port to listen on (default 3000) |
+| `HOST` | Address to listen on (default: every interface; with the test routes on, this machine only) |
 | `DB_PATH` | The SQLite file (default `<slug>.sqlite`) |
 | `MAX_REQUEST_BODY_BYTES` | Largest request body the web server reads, for every route including your own (default 65536) |
 | `SEND_INTERVAL_MS`, `SEND_QUEUE_MAX` | Pacing of outgoing chat per channel (default one message per 2000 ms, 5 command replies waiting) |
@@ -70,6 +71,13 @@ optional ([docs/migrations.md](docs/migrations.md)).
 
 If the bot runs behind a proxy or CDN, set `clientIp` on the bot definition so the per-visitor rate limit counts
 visitors and not the proxy.
+
+## Stopping
+
+On SIGTERM or SIGINT the bot finishes what it is doing and exits by itself: handlers still running and queued chat get
+3 seconds, a token refresh Joystick hasn't answered gets up to 8, and your `onShutdown` up to 5. Give the process
+about 20 seconds before it is killed (a container's stop grace period, a service's stop timeout). Killed sooner, it
+loses nothing that is stored: tips are picked up again at the next start.
 
 ## Installing
 

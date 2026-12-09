@@ -33,3 +33,11 @@ After a second review, of the fixes themselves:
   shutdown. A refused refresh token is presented once.
 - The test routes are served on the loopback interface only; an existing database keeps its file permissions; a
   full rate-limit table counts newcomers by network.
+
+After a third review, of those fixes:
+
+- Recording a tip's outcome can no longer end the process; what a run records is tied to that run; tips held in
+  memory survive a partly failed pass; a run that never reached the handler isn't counted.
+- An install is removed only when Joystick has refused its refresh token and says its access token is dead: never on
+  a 401 or a 4401 alone. A refresh whose answer never arrived is checked before the token is presented again.
+- A stopping bot waits up to 8 seconds for a refresh in flight. `HOST` sets the listening address.

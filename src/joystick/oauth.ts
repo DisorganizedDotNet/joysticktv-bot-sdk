@@ -5,6 +5,11 @@ export const API = "https://api.joystick.tv";
 export const REFRESH_EARLY_MS = 24 * 60 * 60 * 1000; // refresh a day before expiry
 /** How long a call to Joystick's OAuth endpoints may take. Without a limit, one that hangs would hold up a reconnect. */
 export const OAUTH_TIMEOUT_MS = 10_000;
+/**
+ * A refresh gets longer: giving up on one that Joystick then completes leaves this side holding a spent token (see
+ * the gateway's `refreshUncertain`).
+ */
+export const REFRESH_TIMEOUT_MS = 30_000;
 
 /** What the bot needs to act as itself: its application's credentials and where Joystick sends streamers back. */
 export type OAuthConfig = { clientId: string; clientSecret: string; publicUrl: string };
@@ -77,12 +82,12 @@ export function createOAuth(config: OAuthConfig, scopes: string[], fetchImpl: Fe
     Accept: "application/json",
   };
 
-  async function tokenRequest(params: Record<string, string>): Promise<TokenResult> {
+  async function tokenRequest(params: Record<string, string>, timeoutMs = OAUTH_TIMEOUT_MS): Promise<TokenResult> {
     const res = await fetchImpl(`${API}/api/oauth/token`, {
       method: "POST",
       headers: clientHeaders,
       body: new URLSearchParams(params),
-      signal: AbortSignal.timeout(OAUTH_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) throw new TokenError(res.status, await res.text());
     const j: any = await res.json();
@@ -106,7 +111,7 @@ export function createOAuth(config: OAuthConfig, scopes: string[], fetchImpl: Fe
       return `https://joystick.tv/api/oauth/authorize?${p}`;
     },
     exchangeCode: (code: string) => tokenRequest({ grant_type: "authorization_code", code, redirect_uri: redirectUri }),
-    refresh: (refreshToken: string) => tokenRequest({ grant_type: "refresh_token", refresh_token: refreshToken }),
+    refresh: (refreshToken: string) => tokenRequest({ grant_type: "refresh_token", refresh_token: refreshToken }, REFRESH_TIMEOUT_MS),
     /**
      * Asks Joystick whether a token (access or refresh) is still good, without using it up. Rejects if Joystick doesn't
      * answer properly, so "couldn't ask" is never mistaken for "revoked".

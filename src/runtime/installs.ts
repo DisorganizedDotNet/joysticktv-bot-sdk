@@ -108,6 +108,19 @@ export function createInstalls(o: InstallsOptions) {
   }
 
   function start(install: Install) {
+    // A refresh made without a gateway (a REST call before the bot started) may still be waiting on Joystick. A
+    // gateway started now would hold the token that refresh is about to retire, so it starts once that has settled,
+    // from the row as it is then.
+    const refresh = refreshing.get(install.id);
+    if (refresh) {
+      void refresh
+        .catch(() => {})
+        .then(() => {
+          const row = store.installs.all().find((i) => i.id === install.id);
+          if (row) start(row);
+        });
+      return;
+    }
     stopGateway(gateways.get(install.id));
     const gw: Gateway = new Gateway({
       install,

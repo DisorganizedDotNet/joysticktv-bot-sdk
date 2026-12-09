@@ -26,14 +26,18 @@ export class Cooldowns {
   }
 }
 
-/** The most keys a limiter remembers at once. Past it, keys it hasn't seen are refused until old windows end. */
+/** The most keys a limiter remembers at once. Past it, a key it hasn't seen is counted under its wider key. */
 export const MAX_KEYS = 100_000;
+/** When even the wider keys are full, how many keys' worth of budget all remaining newcomers share. */
+const SHARED_BUDGET = 20;
 
 /** Fixed-window counter: at most `max` uses per key per window. */
 export class WindowLimiter {
   private windows = new Map<string, { start: number; count: number }>();
   private overflow = new Map<string, { start: number; count: number }>();
+  private shared = { start: 0, count: 0 };
   private swept = 0;
+  private overflowSwept = 0;
   constructor(
     private windowMs: number,
     private clock: Clock = systemClock,
@@ -60,8 +64,18 @@ export class WindowLimiter {
           let c = this.overflow.get(coarse);
           if (!c || now - c.start >= this.windowMs) {
             if (this.overflow.size >= MAX_KEYS / 10) {
-              for (const [k, v] of this.overflow) if (now - v.start >= this.windowMs) this.overflow.delete(k);
-              if (this.overflow.size >= MAX_KEYS / 10) return false;
+              if (now - this.overflowSwept >= 1000) {
+                this.overflowSwept = now;
+                for (const [k, v] of this.overflow) if (now - v.start >= this.windowMs) this.overflow.delete(k);
+              }
+              // That table is full too: every network there is seems to be sending new visitors. What is left is one
+              // budget for all of them together, so some still get through.
+              if (this.overflow.size >= MAX_KEYS / 10) {
+                if (now - this.shared.start >= this.windowMs) this.shared = { start: now, count: 0 };
+                if (this.shared.count >= max * SHARED_BUDGET) return false;
+                this.shared.count++;
+                return true;
+              }
             }
             c = { start: now, count: 0 };
             this.overflow.set(coarse, c);
