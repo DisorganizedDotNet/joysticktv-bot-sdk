@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ownsEvent } from "../src/runtime/installs";
+import { ownsEvent } from "../../src/runtime/installs";
 
 // Joystick sends every channel's events to every one of a bot's connections (seen with a bot installed in three
 // channels: each connection received all three channels' events), so each connection must keep only its own channel's.

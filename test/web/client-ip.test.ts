@@ -1,8 +1,8 @@
 // The per-visitor rate limit counts the address `clientIp` returns. Without it, that's whoever opened the connection,
 // so a header anyone can send never changes whose limit a request counts against.
 import { expect, test } from "bun:test";
-import { createBot, type BotDefinition, type BotOptions } from "../src";
-import { minimalCommands, testBot } from "../src/testing/test-bot";
+import { createBot, type BotDefinition, type BotOptions } from "../../src";
+import { minimalCommands, testBot } from "../../src/testing/test-bot";
 
 const makeBot = (clientIp?: BotDefinition<{}>["clientIp"]) => (opts: BotOptions) =>
   createBot(

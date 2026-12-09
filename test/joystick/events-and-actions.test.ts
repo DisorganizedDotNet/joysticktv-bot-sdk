@@ -1,12 +1,12 @@
 // What the SDK does with the events and actions Joystick really has: uninstalls, edited messages, messages that aren't
 // public, repeated deliveries, refused actions, moderation, and the REST endpoints.
 import { afterEach, expect, test } from "bun:test";
-import { createBot, defineCommands, eventData, joystickClient, parseChatEdit, parseStreamEvent, type BotOptions, type ChatEdit, type JoystickApi } from "../src";
-import { loadConfig } from "../src/runtime/config";
-import { Gateway, type GatewayInstall } from "../src/joystick/gateway";
-import { createOAuth, type OAuth } from "../src/joystick/oauth";
-import { createLogger, type LogLevel } from "../src/telemetry/log";
-import { testBot } from "../src/testing/test-bot";
+import { createBot, defineCommands, eventData, joystickClient, parseChatEdit, parseStreamEvent, type BotOptions, type ChatEdit, type JoystickApi } from "../../src";
+import { loadConfig } from "../../src/runtime/config";
+import { Gateway, type GatewayInstall } from "../../src/joystick/gateway";
+import { createOAuth, type OAuth } from "../../src/joystick/oauth";
+import { createLogger, type LogLevel } from "../../src/telemetry/log";
+import { testBot } from "../../src/testing/test-bot";
 
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
 const jwt = (channel_id: string) => `x.${Buffer.from(JSON.stringify({ channel_id })).toString("base64url")}.y`;

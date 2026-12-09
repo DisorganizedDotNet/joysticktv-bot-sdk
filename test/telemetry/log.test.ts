@@ -1,11 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { createBot, defineCommands, text, type BotOptions } from "../src";
-import { loadConfig } from "../src/runtime/config";
-import { Gateway, STALE_MS, type GatewayInstall } from "../src/joystick/gateway";
-import type { OAuth } from "../src/joystick/oauth";
-import { createLogger, errorFields, fieldValue, formatLine, MAX_FRAMES, MAX_VALUE, type LogLevel } from "../src/telemetry/log";
-import { Outbox } from "../src/runtime/outbox";
-import { testBot } from "../src/testing/test-bot";
+import { createBot, defineCommands, text, type BotOptions } from "../../src";
+import { loadConfig } from "../../src/runtime/config";
+import { Gateway, STALE_MS, type GatewayInstall } from "../../src/joystick/gateway";
+import type { OAuth } from "../../src/joystick/oauth";
+import { createLogger, errorFields, fieldValue, formatLine, MAX_FRAMES, MAX_VALUE, type LogLevel } from "../../src/telemetry/log";
+import { Outbox } from "../../src/runtime/outbox";
+import { testBot } from "../../src/testing/test-bot";
 
 
 /** Parses one JSON line; values as strings (nested values as their JSON), so tests compare one way. */

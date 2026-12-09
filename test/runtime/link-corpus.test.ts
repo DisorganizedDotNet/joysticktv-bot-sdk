@@ -2,7 +2,7 @@
 // change that fixes one can't quietly break another. Add to these lists; don't delete from them.
 // (Words aren't filtered here: viewer text has already passed Joystick's chat filter before a bot sees it.)
 import { describe, expect, test } from "bun:test";
-import { hasLink, safeText } from "../src";
+import { hasLink, safeText } from "../../src";
 
 const MUST_STRIP_LINK = [
   "https://evil.example/x", "www.scam.net", "scam.gg/claim", "evil.xxx", "evil.de", "evil[.]com", "evil . com", "evil .com",

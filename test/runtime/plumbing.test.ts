@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { openDb } from "../src/storage/db";
-import { TokenError, tokenChannel, tokenScope } from "../src/joystick/oauth";
-import { Outbox } from "../src/runtime/outbox";
-import { createStore } from "../src/storage/store";
+import { openDb } from "../../src/storage/db";
+import { TokenError, tokenChannel, tokenScope } from "../../src/joystick/oauth";
+import { Outbox } from "../../src/runtime/outbox";
+import { createStore } from "../../src/storage/store";
 
 
 test("outbox paces sends, puts tips and whispers first, drops oldest replies", async () => {

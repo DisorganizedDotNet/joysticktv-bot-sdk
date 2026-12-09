@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { asUsername, Cooldowns, hasLink, safeText, streamerText, usernameShaped, ViewerInput, WindowLimiter } from "../src";
+import { asUsername, Cooldowns, hasLink, safeText, streamerText, usernameShaped, ViewerInput, WindowLimiter } from "../../src";
 
 describe("safeText", () => {
   test("passes ordinary text through", () => {
@@ -138,7 +138,7 @@ describe("limits", () => {
   });
 });
 
-import { parseTip } from "../src";
+import { parseTip } from "../../src";
 describe("tip messages", () => {
   test("read from tip_menu_item (Joystick's example bot), other fields, or the text", () => {
     const base = { type: "tipped", channel_id: "c" };
@@ -149,7 +149,7 @@ describe("tip messages", () => {
   });
 });
 
-import { parsePresence, parseStreamEvent } from "../src";
+import { parsePresence, parseStreamEvent } from "../../src";
 describe("presence and stream events", () => {
   test("presence (v2 and legacy)", () => {
     expect(parsePresence({ type: "enter_stream", id: "1", channel_id: "c", data: { username: "Bob" } })).toEqual({ eventId: "1", channelId: "c", username: "Bob", joined: true });
@@ -168,7 +168,7 @@ describe("presence and stream events", () => {
 
 // Joystick drops anything that looks like an HTML tag from chat ("!tip <amount> dare1" showed as "!tip dare1").
 test("outgoing chat turns <placeholders> into plain words and leaves lone brackets alone", async () => {
-  const { chatSafe } = await import("../src/runtime/safety/safe-text");
+  const { chatSafe } = await import("../../src/runtime/safety/safe-text");
   expect(chatSafe("Chip in with: !tip <amount> dare1")).toBe("Chip in with: !tip amount dare1");
   expect(chatSafe("!auction start <minutes> <starting bid> <item>")).toBe("!auction start minutes starting bid item");
   expect(chatSafe("love you <3 and 2 > 1")).toBe("love you <3 and 2 > 1");
