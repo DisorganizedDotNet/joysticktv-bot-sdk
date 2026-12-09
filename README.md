@@ -59,7 +59,7 @@ The bot reads its settings from the environment:
 | `JOYSTICK_CLIENT_ID`, `JOYSTICK_CLIENT_SECRET` | From the bot's application page on Joystick |
 | `PUBLIC_URL` | Where the bot is reachable. Set the application's redirect URL to `<PUBLIC_URL>/callback` |
 | `PORT` | Port to listen on (default 3000) |
-| `HOST` | Address to listen on (default: every interface; with the test routes on, this machine only) |
+| `HOST` | Address to listen on, as an address, not a name (default: every interface). With the test routes on it is this machine only (`127.0.0.1` or `::1`), so they can't be reached through a container's published port |
 | `DB_PATH` | The SQLite file (default `<slug>.sqlite`) |
 | `MAX_REQUEST_BODY_BYTES` | Largest request body the web server reads, for every route including your own (default 65536) |
 | `SEND_INTERVAL_MS`, `SEND_QUEUE_MAX` | Pacing of outgoing chat per channel (default one message per 2000 ms, 5 command replies waiting) |

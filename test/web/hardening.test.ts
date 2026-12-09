@@ -346,3 +346,88 @@ test("a REST call made before the bot starts doesn't leave its gateway holding t
     globalThis.WebSocket = RealSocket;
   }
 });
+
+// ---------- found by the third review ----------
+
+test("a connection that was waiting on a token refresh to start doesn't start after the bot was stopped", async () => {
+  class FakeSocket {
+    static all: FakeSocket[] = [];
+    static OPEN = 1;
+    readyState = 1;
+    onmessage: any;
+    onclose: any;
+    onerror: any;
+    constructor(readonly url: string) {
+      FakeSocket.all.push(this);
+    }
+    send() {}
+    close() {}
+  }
+  const RealSocket = globalThis.WebSocket;
+  globalThis.WebSocket = FakeSocket as any;
+  const lines: any[] = [];
+  let release!: () => void;
+  const answered = new Promise<void>((r) => (release = r));
+  const bot = createBot(
+    { info: info("stopped-early"), scopes: [], ...minimalCommands },
+    {
+      config: { port: freePort(), dbPath: ":memory:", publicUrl: "http://localhost", clientId: "i", clientSecret: "s" },
+      logSink: (_l, line) => void lines.push(JSON.parse(line)),
+      fetch: async (url: string) => {
+        if (String(url).includes("/oauth/token")) {
+          await answered;
+          return json({ access_token: jwt("ch1") + "2", refresh_token: "refresh-2", expires_in: 864000 });
+        }
+        return json({ live: false });
+      },
+    },
+  );
+  try {
+    bot.rt.store.installs.save({ accessToken: jwt("ch1"), refreshToken: "refresh-1", expiresAt: Date.now() + 1000 });
+    const early = bot.rt.joystickApi("ch1", "GET", "/me/stream").catch(() => {});
+    await Bun.sleep(5);
+    bot.start();
+    await Bun.sleep(5);
+    bot.stop();
+    release();
+    await early;
+    await Bun.sleep(20);
+    expect(FakeSocket.all).toHaveLength(0);
+    expect(bot.rt.store.installs.byChannel("ch1")!.refreshToken).toBe("refresh-2"); // the answer itself was still stored
+  } finally {
+    bot.stop();
+    globalThis.WebSocket = RealSocket;
+  }
+});
+
+test("HOST=localhost listens on 127.0.0.1, and the start line says where the bot really listens", async () => {
+  const port = freePort();
+  const lines: any[] = [];
+  const bot = createBot({ info: info("where"), scopes: [], ...minimalCommands }, { config: { port, dbPath: ":memory:", publicUrl: `http://localhost:${port}`, host: "localhost" }, logSink: (_l, line) => void lines.push(JSON.parse(line)) });
+  try {
+    bot.start();
+    expect((await fetch(`http://127.0.0.1:${port}/health`)).status).toBe(200);
+    expect(lines.find((l) => l.event === "bot.listening")).toMatchObject({ host: "127.0.0.1", port });
+  } finally {
+    bot.stop();
+  }
+});
+
+test("a clientIp that returns something other than text is pointed out, once", async () => {
+  const lines: any[] = [];
+  const t = testBot((o: BotOptions) => createBot({ info: info("asyncip"), scopes: [], ...minimalCommands, clientIp: (async () => "203.0.113.9") as any }, { ...o, logSink: (_l, line) => void lines.push(JSON.parse(line)) }));
+  for (let i = 0; i < 3; i++) expect((await t.bot.app.handle(new Request("http://localhost/api/control/nope"))).status).toBe(404);
+  expect(lines.filter((l) => l.event === "web.client_ip")).toHaveLength(1);
+});
+
+test("a database readable by its group only is taken as intended: no warning", async () => {
+  const { chmodSync } = await import("node:fs");
+  const path = join(tmpdir(), `sdk-mode-group-${crypto.randomUUID()}.sqlite`);
+  const lines: any[] = [];
+  const open = () => createBot({ info: info("group"), scopes: [], ...minimalCommands }, { config: { dbPath: path, publicUrl: "http://localhost" }, logSink: (_l, line) => void lines.push(JSON.parse(line)) });
+  open().db.$client.close();
+  chmodSync(path, 0o640);
+  open().db.$client.close();
+  expect(lines.filter((l) => l.event === "db.permissions")).toEqual([]);
+  for (const f of [path, `${path}-wal`, `${path}-shm`]) rmSync(f, { force: true });
+});

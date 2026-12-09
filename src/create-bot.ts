@@ -96,7 +96,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
   if (config.enableTestRoutes && !isLocalUrl(config.publicUrl))
     throw new Error(`${def.info.slug}: ENABLE_TEST_ROUTES is on but PUBLIC_URL (${config.publicUrl}) is not a local address. The test routes let anyone act as any streamer: turn them off, or use localhost or a .test name.`);
   // And they are only ever served to this machine, whatever address is asked for.
-  if (config.enableTestRoutes && config.host && !["127.0.0.1", "::1", "localhost"].includes(config.host))
+  if (config.enableTestRoutes && config.host && !["127.0.0.1", "::1", "[::1]", "localhost"].includes(config.host))
     throw new Error(`${def.info.slug}: ENABLE_TEST_ROUTES is on but HOST (${config.host}) is not this machine only. Use 127.0.0.1, or turn the test routes off.`);
   const clock = opts.clock ?? systemClock;
   const log: Logger = createLogger(def.info.slug, {}, opts.logSink);
@@ -109,7 +109,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
   if (config.dbPath !== ":memory:" && config.dbPath !== "" && !config.dbPath.startsWith("file:")) {
     try {
       const mode = statSync(config.dbPath).mode & 0o777;
-      if (mode & 0o077) log.warn("db.permissions", "the database file can be read by other users on this machine; it holds every streamer's tokens (chmod 600 it unless that is intended)", { mode: mode.toString(8) });
+      if (mode & 0o007) log.warn("db.permissions", "the database file can be read by other users on this machine; it holds every streamer's tokens (chmod 600 it unless that is intended)", { mode: mode.toString(8) });
     } catch {}
   }
   const fetchImpl: Fetch = opts.fetch ?? ((url, init) => fetch(url, init));
@@ -419,9 +419,13 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       process.once("exit", (code) => log.info("bot.exit", "exiting", { code, uptime_s: Math.round((Date.now() - startedAt) / 1000) }));
       // With the test routes on, the server only answers this machine, whatever PUBLIC_URL says: they let whoever can
       // reach them act as any streamer.
-      const hostname = config.host ?? (config.enableTestRoutes ? "127.0.0.1" : undefined);
+      // A name can resolve to one address family only ("localhost" is ::1 alone on some machines): an address is used.
+      const asked = config.host === "localhost" ? "127.0.0.1" : config.host?.replace(/^\[|\]$/g, "");
+      // Unset with the test routes on: the loopback address PUBLIC_URL itself points at.
+      const hostname = asked ?? (config.enableTestRoutes ? (new URL(config.publicUrl).hostname.replace(/^\[|\]$/g, "") === "::1" ? "::1" : "127.0.0.1") : undefined);
       app.listen({ port: config.port, maxRequestBodySize: config.maxRequestBodyBytes, ...(hostname ? { hostname } : {}) });
-      log.info("bot.listening", `${def.info.emoji} ${def.info.name} on http://localhost:${config.port}`, { port: config.port, public: config.publicUrl });
+      const shown = !hostname ? "localhost" : hostname.includes(":") ? `[${hostname}]` : hostname;
+      log.info("bot.listening", `${def.info.emoji} ${def.info.name} on http://${shown}:${config.port}`, { port: config.port, host: hostname ?? "every interface", public: config.publicUrl });
     },
     stop() {
       clearInterval(tick);

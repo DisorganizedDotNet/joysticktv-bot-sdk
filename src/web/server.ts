@@ -104,11 +104,17 @@ export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
   const apiLimiter = new WindowLimiter(60_000, o.clock);
   // The address the per-visitor rate limit counts. By default that's whoever opened the connection; a bot behind a
   // proxy or CDN says how to find the real visitor (see `clientIp` on the bot definition).
+  let saidBadAddress = false;
   const visitorOf = def.clientIp ?? ((_headers: Headers, socketAddress: string | undefined) => socketAddress || "?");
   /** The visitor's address as the bot's `clientIp` (or the socket) gives it. Whatever that returns, it can't throw here. */
   const visitor = (request: Request, server: { requestIP(r: Request): { address: string } | null } | null): unknown => {
     try {
-      return visitorOf(request.headers, server?.requestIP(request)?.address);
+      const address: unknown = visitorOf(request.headers, server?.requestIP(request)?.address);
+      if (typeof address !== "string" && !saidBadAddress) {
+        saidBadAddress = true;
+        o.log.warn("web.client_ip", "clientIp must return the visitor's address as text (and not a promise): it returned something else, so all visitors share one rate limit", { returned: typeof address });
+      }
+      return address;
     } catch {
       return "?";
     }
