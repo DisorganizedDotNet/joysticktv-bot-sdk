@@ -1,15 +1,15 @@
 /**
- * One JSON object per line, so the log store (Grafana Cloud's Loki, see docs/observability.md) parses every field:
+ * One JSON object per line, so any log collector can parse every field:
  *
- *   {"level":"info","bot":"hypetrain","install":3,"event":"gateway.connected","msg":"connected to Joystick gateway"}
- *   {"level":"error","bot":"dares","channel":"abc","event":"handler.failed","where":"onTip","msg":"onTip failed","err":"TypeError: x is undefined","stack":"at …"}
+ *   {"level":"info","bot":"songqueue","install":3,"event":"gateway.connected","msg":"connected to Joystick gateway"}
+ *   {"level":"error","bot":"songqueue","channel":"abc","event":"handler.failed","where":"onTip","msg":"onTip failed","err":"TypeError: x is undefined","stack":"at …"}
  *
  * Field order: level, bot, the logger's fixed fields, event, the call's fields, msg, error fields.
  *
- * Privacy (settled rule): log shapes, counts and ids only. Never a username, chat text, tip message, token or control
+ * Privacy: log shapes, counts and ids only. Never a username, chat text, tip message, token or control
  * secret, in a field or in `msg`. Error messages are logged, so never put viewer text in a thrown error's message.
  *
- * `info` goes to stdout; `warn` and `error` go to stderr, as console.warn/console.error did before.
+ * `info` goes to stdout; `warn` and `error` go to stderr.
  */
 
 /** A field: a primitive, or a small JSON value (e.g. an event's shape), written as nested JSON. */
@@ -31,7 +31,7 @@ export type LogSink = (level: LogLevel, line: string) => void;
 const consoleSink: LogSink = (level, line) =>
   level === "error" ? console.error(line) : level === "warn" ? console.warn(line) : console.log(line);
 
-/** Longest value written for one field; longer ones are cut (a runaway error body must not flood the store). */
+/** Longest value written for one field; longer ones are cut (a runaway error body must not flood the logs). */
 export const MAX_VALUE = 1000;
 /** Stack frames kept per error. */
 export const MAX_FRAMES = 12;

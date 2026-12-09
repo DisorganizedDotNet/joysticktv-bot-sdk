@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { Elysia } from "elysia";
-import { amount, commandDocs, createBot, defineCommands, isStreamEnd, isStreamStart, JoystickApiError, length, number, optional, parseChat, percent, text, user, type KitOptions } from "../src";
+import { amount, commandDocs, createBot, defineCommands, isStreamEnd, isStreamStart, JoystickApiError, length, number, optional, parseChat, percent, text, user, type BotOptions } from "../src";
 import { minimalCommands, testBot } from "../src/testing";
 
 const MIGRATIONS = new URL("./migrations", import.meta.url).pathname;
 
-// A tiny bot that exercises every kit feature.
+// A tiny bot that exercises every SDK feature.
 const echoCommands = defineCommands(
   {
     status: { what: "What's going on" },
@@ -25,7 +25,7 @@ const echoCommands = defineCommands(
   { overlay: true },
 );
 
-function makeEcho(opts: KitOptions) {
+function makeEcho(opts: BotOptions) {
   const tips: string[] = [];
   const bot = createBot(
     {
@@ -340,7 +340,7 @@ describe("command definitions", () => {
   const base = { info: { name: "X", slug: "x", command: "x", emoji: "x", operatorName: "", contactEmail: "" }, scopes: [], migrationsFolder: MIGRATIONS };
 
   test("the grammar refuses verbs it doesn't allow", () => {
-    expect(() => defineCommands({ status: { what: "s" }, help: { what: "h", reply: "chat" } }, { overlay: false })).toThrow("built into the kit");
+    expect(() => defineCommands({ status: { what: "s" }, help: { what: "h", reply: "chat" } }, { overlay: false })).toThrow("is built in");
     expect(() => defineCommands({ status: { what: "s" }, Add: { what: "a", reply: "chat" } }, { overlay: false })).toThrow("lowercase");
     expect(() => defineCommands({ status: { what: "s" }, poke: { what: "p" } }, { overlay: false })).toThrow("chat or by whisper");
     expect(() => defineCommands({ status: { what: "s" }, add: { what: "a", reply: "chat", args: [text("t"), amount("n")] } }, { overlay: false })).toThrow("last");
@@ -514,7 +514,7 @@ describe("chat parsing", () => {
 });
 
 describe("text settings", () => {
-  function makeText(opts: KitOptions) {
+  function makeText(opts: BotOptions) {
     return createBot(
       {
         info: { name: "Text", slug: "text", command: "text", emoji: "📝", operatorName: "T", contactEmail: "" },
@@ -567,7 +567,7 @@ describe("live status", () => {
     expect(tb.bot.rt.liveNow("ch1")).toBe(false);
   });
 
-  // Joystick's real names and fields, from the event.shape logs of a stream on 2026-12-08.
+  // Joystick's real names and fields, as real stream events carried them.
   test("Joystick's own names: started, then stream_ending and ended", () => {
     const tb = testBot(makeEcho);
     tb.bot.handleEvent({ v: 2, type: "started", id: "s1", channel_id: "ch1", text: "Host started", data: { who: "Host" } });
@@ -580,10 +580,14 @@ describe("live status", () => {
     expect(tb.bot.rt.liveNow("ch1")).toBe(false);
   });
 
-  test("isStreamStart / isStreamEnd: Joystick's names exactly, other stream names loosely, nothing else", () => {
-    for (const s of ["started", "STARTED", "stream_started", "livestream_started", "went_live", "go_live"]) expect([s, isStreamStart(s), isStreamEnd(s)]).toEqual([s, true, false]);
-    for (const s of ["stream_ending", "ended", "stream_ended", "livestream_ended", "went_offline", "go_offline"]) expect([s, isStreamStart(s), isStreamEnd(s)]).toEqual([s, false, true]);
-    for (const s of ["followed", "follower_count_updated", "viewer_count_updated", "enter_stream", "leave_stream", "subscribed", "goal_started", "restarted"])
+  test("isStreamStart / isStreamEnd: Joystick's names exactly, and nothing that merely sounds like them", () => {
+    for (const s of ["started", "STARTED", "stream_started"]) expect([s, isStreamStart(s), isStreamEnd(s)]).toEqual([s, true, false]);
+    for (const s of ["stream_ending", "ended", "stream_ended"]) expect([s, isStreamStart(s), isStreamEnd(s)]).toEqual([s, false, true]);
+    // Names with "stream", "live", "start", "end" or "over" in them say nothing about the channel being live.
+    for (const s of [
+      "followed", "follower_count_updated", "viewer_count_updated", "enter_stream", "leave_stream", "subscribed", "goal_started", "restarted",
+      "dropin_stream", "stream_settings_overridden", "stream_delivery_updated", "livestream_ended", "livestream_started", "went_live", "went_offline",
+    ])
       expect([s, isStreamStart(s), isStreamEnd(s)]).toEqual([s, false, false]);
   });
 

@@ -1,5 +1,5 @@
 import { hasLink } from "./safety/safe-text";
-// Settings a streamer can change on the control page. Bots declare theirs; the kit adds channel-wide ones.
+// Settings a streamer can change on the control page. Bots declare theirs; the SDK adds channel-wide ones.
 
 export type SettingDef =
   | { type: "number"; label: string; help?: string; default: number; min: number; max: number; step?: number }
@@ -41,7 +41,7 @@ export type SettingsValues<S extends SettingsSchema> = {
 };
 
 /** Channel-wide protection settings every bot has. */
-export const kitSettings = {
+export const builtInSettings = {
   channelCommandsPerMinute: {
     type: "number",
     label: "Commands per minute (whole channel)",

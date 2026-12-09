@@ -144,7 +144,7 @@ describe("tip messages", () => {
     const base = { type: "tipped", channel_id: "c" };
     expect(parseTip({ ...base, data: { who: "a", how_much: 5, tip_menu_item: "dare3" } })?.message).toBe("dare3");
     expect(parseTip({ ...base, data: { who: "a", how_much: 5, message: " #3 go " } })?.message).toBe("#3 go");
-    expect(parseTip({ ...base, text: "a tipped 5 tokens: dare 4", data: { who: "a", how_much: 5 } })?.message).toBe("dare 4");
+    expect(parseTip({ ...base, text: "a tipped 5 tokens: item 4", data: { who: "a", how_much: 5 } })?.message).toBe("item 4");
     expect(parseTip({ ...base, data: { who: "a", how_much: 5, tip_menu_item: null } })?.message).toBeUndefined();
   });
 });

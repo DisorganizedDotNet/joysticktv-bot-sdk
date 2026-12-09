@@ -1,11 +1,12 @@
 export { createJoystickApi, JoystickApiError, type HttpMethod, type JoystickApi } from "./api";
-export type { Fetch } from "./joystick";
-export { createBot, type Bot, type KitOptions } from "./create-bot";
-export { loadConfig, num, type KitConfig } from "./config";
-export { isStreamEnd, isStreamStart, liveChange, parseChat, parsePresence, parseStreamEvent, parseTip, type Chat, type Presence, type Roles, type StreamEvent, type Tip } from "./events";
+export { TokenError, type Fetch, type OAuth, type TokenInfo } from "./joystick";
+export { joystickClient, type Identity, type Installation, type JoystickClient, type MilestoneInput, type Page, type Paginated, type Stream, type StreamUpdate, type TipGoalInput, type TipMenuInput, type TipMenuItemInput } from "./rest";
+export { createBot, type Bot, type BotOptions } from "./create-bot";
+export { loadConfig, num, type BotConfig } from "./config";
+export { eventData, isStreamEnd, isStreamStart, liveChange, parseChat, parseChatEdit, parsePresence, parseStreamEvent, parseTip, parseUninstall, type Chat, type ChatEdit, type Presence, type Roles, type StreamEvent, type StreamEventData, type Tip } from "./events";
 export { safeText, streamerText, asUsername, usernameShaped, hasLink, ViewerInput, chatSafe } from "./safety/safe-text";
 export { Cooldowns, WindowLimiter, systemClock, type Clock } from "./safety/limits";
-export { kitSettings, resolveSettings, settingsError, type SettingDef, type SettingsSchema, type SettingsValues } from "./settings";
+export { builtInSettings, resolveSettings, settingsError, type SettingDef, type SettingsSchema, type SettingsValues } from "./settings";
 export { createLogger, type Logger, type LogFields, type LogSink } from "./log";
 export { Outbox, type MessageKind, type Outgoing } from "./outbox";
 export type { ControlApi, SettingField } from "./control";

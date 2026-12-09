@@ -1,7 +1,7 @@
 import { integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
-// installs and seen_events match the tables the bots created with raw SQL before the kit existed, so a bot's first
-// migration (CREATE TABLE IF NOT EXISTS) is a no-op on those databases. Don't change their columns in place.
+// The SDK's own tables. A bot puts these in its Drizzle schema next to its own tables, so its migrations create both.
+// Changing a column here means a new migration in every bot built on the SDK.
 
 export const installs = sqliteTable("installs", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -11,7 +11,7 @@ export const installs = sqliteTable("installs", {
   expiresAt: integer("expires_at").notNull(),
 });
 
-/** Event ids already handled, so a reconnect replay can't count a tip twice. */
+/** Event ids already handled, so an event delivered twice (a replay, a second connection) is only acted on once. */
 export const seenEvents = sqliteTable("seen_events", {
   id: text("id").primaryKey(),
   at: integer("at").notNull(),
@@ -24,8 +24,8 @@ export const channelSettings = sqliteTable("channel_settings", {
   paused: integer("paused", { mode: "boolean" }).notNull().default(false),
   scope: text("scope"),
   /**
-   * The channel owner's Joystick username, as their chat messages last named it, so the operator can tell whose channel
-   * a log line or bug report is about (scripts/whois.sh). Never written to logs.
+   * The channel owner's Joystick username, as their chat messages last named it, so whoever runs the bot can tell whose
+   * channel a log line or bug report is about. Never written to logs.
    */
   streamerName: text("streamer_name"),
   values: text("values", { mode: "json" })
@@ -47,4 +47,4 @@ export const blockedUsers = sqliteTable(
   (t) => [primaryKey({ columns: [t.channelId, t.userKey] })],
 );
 
-export const kitSchema = { installs, seenEvents, channelSettings, blockedUsers };
+export const sdkSchema = { installs, seenEvents, channelSettings, blockedUsers };

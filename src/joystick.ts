@@ -1,4 +1,4 @@
-import type { KitConfig } from "./config";
+import type { BotConfig } from "./config";
 import { createLogger, type Logger } from "./log";
 import { Outbox, type Outgoing } from "./outbox";
 import { tokenScope, type Install, type Store, type Tokens } from "./store";
@@ -13,7 +13,7 @@ export const REFRESH_EARLY_MS = 24 * 60 * 60 * 1000; // refresh a day before exp
  */
 export const STALE_MS = 30_000;
 
-/** The subset of `fetch` the kit uses, so tests can pass a fake. */
+/** The subset of `fetch` the SDK uses, so tests can pass a fake. */
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 // ---------- OAuth ----------
@@ -37,24 +37,29 @@ export class TokenError extends Error {
   }
   /**
    * Joystick refused this install's grant itself (revoked, expired or reused refresh token). Only `invalid_grant`
-   * counts: a 401 `invalid_client` means our own client id/secret is wrong (a bad deploy), and must never wipe installs.
+   * counts: a 401 `invalid_client` means the bot's own client id or secret is wrong (a configuration mistake), and
+   * must never wipe installs.
    */
   get isRevoked() {
     return (this.status === 400 || this.status === 401) && this.code === "invalid_grant";
   }
 }
 
-export function createOAuth(config: KitConfig, scopes: string[], fetchImpl: Fetch = (url, init) => fetch(url, init)) {
+/** What Joystick's token introspection says (RFC 7662). A revoked, expired or unknown token is just `{ active: false }`. */
+export type TokenInfo = { active: boolean; client_id?: string; username?: string; exp?: number; iat?: number; sub?: string };
+
+export function createOAuth(config: BotConfig, scopes: string[], fetchImpl: Fetch = (url, init) => fetch(url, init)) {
   const redirectUri = `${config.publicUrl}/callback`;
+  const clientHeaders = {
+    Authorization: `Basic ${btoa(`${config.clientId}:${config.clientSecret}`)}`,
+    "Content-Type": "application/x-www-form-urlencoded",
+    Accept: "application/json",
+  };
 
   async function tokenRequest(params: Record<string, string>): Promise<TokenResult> {
     const res = await fetchImpl(`${API}/api/oauth/token`, {
       method: "POST",
-      headers: {
-        Authorization: `Basic ${btoa(`${config.clientId}:${config.clientSecret}`)}`,
-        "Content-Type": "application/x-www-form-urlencoded",
-        Accept: "application/json",
-      },
+      headers: clientHeaders,
       body: new URLSearchParams(params),
     });
     if (!res.ok) throw new TokenError(res.status, await res.text());
@@ -80,6 +85,22 @@ export function createOAuth(config: KitConfig, scopes: string[], fetchImpl: Fetc
     },
     exchangeCode: (code: string) => tokenRequest({ grant_type: "authorization_code", code, redirect_uri: redirectUri }),
     refresh: (refreshToken: string) => tokenRequest({ grant_type: "refresh_token", refresh_token: refreshToken }),
+    /**
+     * Asks Joystick whether a token (access or refresh) is still good, without using it up. Rejects if Joystick doesn't
+     * answer properly, so "couldn't ask" is never mistaken for "revoked".
+     */
+    async introspect(token: string): Promise<TokenInfo> {
+      const res = await fetchImpl(`${API}/api/oauth/introspect`, { method: "POST", headers: clientHeaders, body: new URLSearchParams({ token }) });
+      if (!res.ok) throw new TokenError(res.status, await res.text());
+      const j: any = await res.json();
+      if (typeof j?.active !== "boolean") throw new TokenError(res.status, "introspection answered without `active`");
+      return j as TokenInfo;
+    },
+    /** Ends an install at Joystick: pass its refresh token and every token it has stops working. */
+    async revoke(refreshToken: string): Promise<void> {
+      const res = await fetchImpl(`${API}/api/oauth/revoke`, { method: "POST", headers: clientHeaders, body: new URLSearchParams({ token: refreshToken }) });
+      if (!res.ok) throw new TokenError(res.status, await res.text());
+    },
   };
 }
 
@@ -89,13 +110,15 @@ export type GatewayOptions = {
   install: Install;
   oauth: OAuth;
   store: Store;
-  config: KitConfig;
+  config: BotConfig;
   tag: string;
   /** The bot's logger; the gateway adds `install=<id>` to every line. Defaults to one named after `tag`. */
   log?: Logger;
   onEvent: (ev: any) => void;
   onRevoked: () => void;
   onScope?: (scope: string | null) => void;
+  /** Joystick refused an action on this connection (already logged; for counting). */
+  onError?: () => void;
 };
 
 export class Gateway {
@@ -173,15 +196,24 @@ export class Gateway {
     return false;
   }
 
-  /** Returns false when the socket isn't ready, so the outbox keeps the message and tries again shortly. */
-  private sendNow(channelId: string, msg: Outgoing): boolean {
+  /**
+   * Sends one gateway action (`{ action: "send_message", channel_id, … }`) now. Returns false when the socket isn't
+   * ready. Joystick doesn't acknowledge actions: a refusal comes back later as an error frame (logged as
+   * `gateway.error`).
+   */
+  action(data: Record<string, unknown>): boolean {
     if (!this.subscribed || this.ws?.readyState !== WebSocket.OPEN) return false;
-    const data =
-      msg.kind === "whisper" && msg.to
-        ? { action: "send_whisper", username: msg.to, text: msg.text, channel_id: channelId }
-        : { action: "send_message", text: msg.text, channel_id: channelId };
     this.ws.send(JSON.stringify({ command: "message", identifier: IDENTIFIER, data: JSON.stringify(data) }));
     return true;
+  }
+
+  /** Returns false when the socket isn't ready, so the outbox keeps the message and tries again shortly. */
+  private sendNow(channelId: string, msg: Outgoing): boolean {
+    return this.action(
+      msg.kind === "whisper" && msg.to
+        ? { action: "send_whisper", username: msg.to, text: msg.text, channel_id: channelId }
+        : { action: "send_message", text: msg.text, channel_id: channelId },
+    );
   }
 
   /** Refreshes the token when due. Concurrent callers share one refresh, so a refresh token is never used twice. */
@@ -241,7 +273,13 @@ export class Gateway {
           this.log.warn("gateway.server_disconnect", "server disconnect", { reason: String(msg.reason ?? ""), reconnect: msg.reconnect });
           return;
       }
-      if (msg.error) return this.log.error("gateway.error", "gateway error", { detail: typeof msg.error === "string" ? msg.error : JSON.stringify(msg.error) });
+      // Joystick answers a refused action (missing permission, bad target) with an error frame. Its docs don't say
+      // whether that arrives bare or wrapped like an event, so both are read. Events always have a `type`.
+      const refused = msg.error ?? (msg.message && typeof msg.message === "object" && !msg.message.type && !msg.message.event ? msg.message.error : undefined);
+      if (refused !== undefined) {
+        this.o.onError?.();
+        return this.log.error("gateway.error", "Joystick refused an action", { detail: (typeof refused === "string" ? refused : JSON.stringify(refused)).slice(0, 300) });
+      }
       if (msg.message) {
         try {
           this.o.onEvent(msg.message);
@@ -267,7 +305,7 @@ export class Gateway {
         }
       }
       const delay = e.code === 4000 ? 0 : Math.min(30_000, 1000 * 2 ** this.retries++);
-      // 4000 is our own close after a token refresh; anything else is an unplanned disconnect.
+      // 4000 is this client's own close after a token refresh; anything else is an unplanned disconnect.
       const fields = { code: e.code, reason: e.reason || undefined, connected_s: connectedFor, reconnect_ms: delay, retries: this.retries };
       if (e.code === 4000) this.log.info("gateway.disconnected", `socket closed (${e.code}); reconnecting in ${delay}ms`, fields);
       else this.log.warn("gateway.disconnected", `socket closed (${e.code}); reconnecting in ${delay}ms`, fields);

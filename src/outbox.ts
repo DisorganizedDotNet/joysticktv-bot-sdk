@@ -1,7 +1,7 @@
 import type { Logger } from "./log";
 
 export type MessageKind = "tip" | "command" | "whisper";
-/** `important`: never dropped when too many announcements are waiting (e.g. "Dare funded!"). */
+/** `important`: never dropped when too many announcements are waiting (e.g. "Goal reached!"). */
 export type Outgoing = { kind: MessageKind; text: string; to?: string; important?: boolean };
 
 /** How long a message may wait for the socket (e.g. across a reconnect) before it's too stale to send. */

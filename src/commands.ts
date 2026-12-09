@@ -1,8 +1,8 @@
 /**
  * The chat command grammar every bot shares: `!<word> <verb> [args]`, one word per bot.
  *
- * A bot declares its verbs here as plain data (no server imports), so its Astro pages can render the commands table
- * from the same definitions the bot runs. The kit adds `help`, `overlay` and `control` to every bot, routes each verb,
+ * A bot declares its verbs here as plain data (no server imports), so its web pages can render the commands table
+ * from the same definitions the bot runs. The SDK adds `help`, `overlay` and `control` to every bot, routes each verb,
  * parses its arguments, checks who may use it, applies cooldowns, and sends the reply to chat or by whisper.
  */
 import { usernameShaped, ViewerInput } from "./safety/safe-text";
@@ -66,7 +66,7 @@ export type CommandSpec<V extends Verbs = Verbs> = {
   overlay: boolean;
 };
 
-/** Verbs the kit provides on every bot. A bot can't define these. */
+/** Verbs the SDK provides on every bot. A bot can't define these. */
 export const BUILTIN_VERBS = ["help", "overlay", "control"] as const;
 
 /**
@@ -83,7 +83,7 @@ export function defaultReply(verb: string, spec: VerbSpec): ReplyMode | undefine
 export function defineCommands<const V extends Verbs>(verbs: V, opts: { overlay: boolean }): CommandSpec<V> {
   for (const [verb, spec] of Object.entries(verbs)) {
     if (!/^[a-z]+$/.test(verb)) throw new Error(`verb "${verb}": lowercase letters only`);
-    if ((BUILTIN_VERBS as readonly string[]).includes(verb)) throw new Error(`verb "${verb}" is built into the kit`);
+    if ((BUILTIN_VERBS as readonly string[]).includes(verb)) throw new Error(`verb "${verb}" is built in`);
     if (!defaultReply(verb, spec)) throw new Error(`verb "${verb}": say whether it replies in chat or by whisper`);
     // A channel cooldown shares one public answer with everyone; a whispered answer reaches only the asker, so other
     // viewers asking in that window would get nothing at all.
@@ -135,7 +135,7 @@ function parseOne(kind: ArgKind, token: string): unknown {
   }
 }
 
-/** Matches the words after the verb to its arguments. Null when they don't fit (the kit then whispers the usage line). */
+/** Matches the words after the verb to its arguments. Null when they don't fit (the usage line is then whispered). */
 export function parseArgs(spec: VerbSpec, tokens: string[]): Record<string, unknown> | null {
   const out: Record<string, unknown> = {};
   let i = 0;
@@ -163,7 +163,7 @@ export function parseArgs(spec: VerbSpec, tokens: string[]): Record<string, unkn
 // ---------- usage lines and the commands table ----------
 
 /**
- * `!dare add <goal> <dare>`. In chat, placeholders are plain words (`!dare add goal dare`): Joystick drops anything
+ * `!song add <position> <title>`. In chat, placeholders are plain words (`!song add position title`): Joystick drops anything
  * that looks like an HTML tag. Optional arguments are in [brackets] either way.
  */
 export function usage(word: string, verb: string, spec: VerbSpec, style: "chat" | "docs" = "docs"): string {
@@ -191,7 +191,7 @@ export function builtinRows(word: string, spec: CommandSpec): { help: CommandRow
 }
 
 /**
- * The commands table for a bot's page and the hub: bare command, help, the bot's verbs in order, overlay, control,
+ * The commands table for a bot's web pages: bare command, help, the bot's verbs in order, overlay, control,
  * then `extra` rows (e.g. Joystick's own `!tip` when the bot reads it).
  */
 export function commandDocs(word: string, spec: CommandSpec, extra: CommandRow[] = []): CommandRow[] {

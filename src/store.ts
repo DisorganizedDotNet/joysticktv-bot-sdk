@@ -1,5 +1,5 @@
 import { and, desc, eq, isNotNull, lt, sql } from "drizzle-orm";
-import type { KitDb } from "./db";
+import type { SdkDb } from "./db";
 import { blockedUsers, channelSettings, installs, seenEvents } from "./schema";
 import type { Clock } from "./safety/limits";
 
@@ -33,7 +33,7 @@ const userKey = (u: string) => u.trim().toLowerCase();
 
 const SEEN_KEEP_MS = 7 * 86_400_000;
 
-export function createStore(db: KitDb, clock: Clock) {
+export function createStore(db: SdkDb, clock: Clock) {
   /** Last streamer username saved per channel, so noteStreamer only touches the database when it changes. */
   const streamerSeen = new Map<string, string>();
   let lastPrune = 0;

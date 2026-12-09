@@ -2,7 +2,7 @@ import { Elysia } from "elysia";
 import { resolve, sep } from "node:path";
 
 /**
- * Serves a built Astro site (static output). `/a/b` tries `a/b`, `a/b/index.html` and `a/b.html`.
+ * Serves a built static site (written for Astro's output, whose hashed assets live in /_astro/). `/a/b` tries `a/b`, `a/b/index.html` and `a/b.html`.
  * `/control` (and old `/control/<secret>` links) serve the control page; its script reads the secret from the fragment.
  */
 export function staticSite(dist: string | undefined) {
