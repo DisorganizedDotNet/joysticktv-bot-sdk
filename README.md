@@ -3,7 +3,8 @@
 An unofficial SDK for building [Joystick.tv](https://joystick.tv) chat bots with [Bun](https://bun.sh). It is not made
 or endorsed by Joystick.
 
-**Status: pre-release.** The API will change, and it is not published to a package registry yet.
+**Status: early (0.x).** The API will still change between minor versions, and the changelog says how. It is published
+to GitHub Packages ([Installing](#installing)).
 
 ## What it does
 
@@ -81,8 +82,9 @@ loses nothing that is stored: tips are picked up again at the next start.
 
 ## Installing
 
-The package is `@disorganizeddotnet/joysticktv-bot-sdk`, on GitHub Packages. That registry wants a token for every install: tell
-Bun where the scope lives, in your bot's `bunfig.toml`, and put a token that can read packages in the environment.
+The package is `@disorganizeddotnet/joysticktv-bot-sdk`, on GitHub Packages. That registry wants a token for every
+install: tell Bun where the scope lives, in your bot's `bunfig.toml`, and put a token that can read packages in the
+environment.
 
 ```toml
 [install.scopes]
@@ -94,7 +96,7 @@ bun add @disorganizeddotnet/joysticktv-bot-sdk
 ```
 
 On your own machine the token is a classic personal access token with `read:packages`. In GitHub Actions it is the
-workflow's own `GITHUB_TOKEN`, once the package's settings give that repository access.
+workflow's own `GITHUB_TOKEN` (with `packages: read`), once the package's settings give that repository access.
 
 The SDK expects these alongside it (Bun installs them for you; with automatic peer installs off, add them yourself):
 `drizzle-orm`, `elysia`, `@opentelemetry/api` and `@openfeature/server-sdk`.
