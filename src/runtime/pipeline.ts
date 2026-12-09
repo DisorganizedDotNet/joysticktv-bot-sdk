@@ -112,6 +112,7 @@ export function createPipeline<S extends SettingsSchema>(
   /** The database is locked by something else for longer than its timeout. Every further statement would wait as long. */
   const isBusy = (e: unknown) => /database is locked|SQLITE_BUSY/i.test(`${(e as { code?: unknown } | null)?.code ?? ""} ${errorText(e)}`);
   let busySaid = false;
+  let failingSaidAt = 0;
   /**
    * Bookkeeping around a tip's handler (in timer and promise callbacks) must never throw out: an unhandled rejection
    * ends the process, taking every tip held in memory with it.
@@ -610,12 +611,11 @@ export function createPipeline<S extends SettingsSchema>(
       // While the database is locked by something else, every statement waits out its whole timeout with the event
       // loop stopped (nothing else runs: no renewals, no chat). So the pass ends at the first sign of it, and the next
       // one, a second later, starts over.
-      const busy = (e: unknown) => {
-        if (!isBusy(e)) return false;
-        if (!busySaid) log.warn("tip.retry_waiting", "the database is busy: waiting tips are looked at again shortly", {}, e);
+      const sayBusy = (e?: unknown) => {
+        if (!busySaid) log.warn("tip.retry_waiting", "the database is busy: waiting tips are looked at again shortly", { held: parked.length || undefined }, e);
         busySaid = true;
-        return true;
       };
+      const busy = (e: unknown) => isBusy(e) && (sayBusy(e), true);
       // Tips already handled whose row couldn't be removed: remove it now.
       for (const [id, run] of unfinished) {
         try {
@@ -640,9 +640,15 @@ export function createPipeline<S extends SettingsSchema>(
       for (let left = parked.length; left > 0 && parked.length; left--) {
         const head = parked[0]!;
         const outcome = takeInTip(head, true);
-        if (outcome === "waiting") return;
+        if (outcome === "waiting") return sayBusy();
         parked.shift();
-        if (outcome === "failing") parked.push(head);
+        if (outcome !== "failing") continue;
+        parked.push(head);
+        // Still said now and then: it is lost if the bot stops, and somebody has to look at why.
+        if (rt.clock.now() - failingSaidAt >= 60_000) {
+          failingSaidAt = rt.clock.now();
+          log.error("tip.intake_failing", "a tip held in memory still can't be stored, and not because the database is busy: it is lost if the bot stops", { channel: head.channelId, event_id: head.eventId, held: parked.length });
+        }
       }
       let due: ReturnType<typeof rt.store.pending.due>;
       try {

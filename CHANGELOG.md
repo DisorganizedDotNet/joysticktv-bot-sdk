@@ -53,3 +53,7 @@ After a third review, of those fixes:
   start after a stop.
 - `HOST=localhost` listens on 127.0.0.1, and the start line says where the bot listens. A database readable by its
   group only no longer warns. A `clientIp` that doesn't return text is pointed out once.
+- An error answer from token introspection (whatever it says) is never taken as a refused token and can't leave an
+  install waiting for ever: an access token past its own expiry isn't asked about. Nothing is presented by a
+  connection stopped while it was asking; a stopped connection still hands out a token that is merely due.
+- Tips held in memory are counted in the heartbeat (`tips_held`), and one that can't be stored is said every minute.

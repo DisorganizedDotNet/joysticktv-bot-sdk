@@ -618,3 +618,30 @@ test("a log sink that returns a rejecting promise can't end the process", async 
   process.off("unhandledRejection", onUnhandled);
   expect(unhandled).toEqual([]);
 });
+
+test("held tips are not quiet: a busy pass says so, one that can't be stored is said every minute, and the heartbeat counts them", () => {
+  const { t, logged, lines } = harness({ onTip: () => {} });
+  const store = t.bot.rt.store.pending as any;
+  const realAccept = store.accept;
+  let why = "database is locked";
+  store.accept = () => {
+    throw new Error(why);
+  };
+  t.tip("kat", 5, { id: "q1" });
+  t.bot.retryPending();
+  t.bot.retryPending();
+  expect(logged("tip.retry_waiting")).toHaveLength(1);
+  t.bot.heartbeat();
+  expect(lines.filter((l) => l.event === "bot.heartbeat").at(-1)).toMatchObject({ tips_held: 1 });
+
+  why = "disk I/O error";
+  for (let i = 0; i < 130; i++) {
+    t.advance(1);
+    t.bot.retryPending();
+  }
+  expect(logged("tip.intake_failing").length).toBe(3); // at once, then once a minute: not once a second, not never
+  store.accept = realAccept;
+  t.bot.retryPending();
+  t.bot.heartbeat();
+  expect(lines.filter((l) => l.event === "bot.heartbeat").at(-1)).toMatchObject({ tips_held: 0 });
+});

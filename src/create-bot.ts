@@ -339,6 +339,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       uptime_s: Math.round((Date.now() - startedAt) / 1000),
       rss_mb: Math.round(mem.rss / 1048576),
       heap_mb: Math.round(mem.heapUsed / 1048576),
+      tips_held: pipeline.parked, // tips the database couldn't take in yet: should be 0
       ...pipeline.takeStats(),
     });
   }

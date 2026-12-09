@@ -344,7 +344,7 @@ test("Joystick not vouching for a refresh token is never by itself a reason to g
     },
     introspect: async (token: string) => ({ active: token.startsWith("refresh") ? false : accessAlive }),
   } as unknown as OAuth;
-  const { gw, saved, revoked: revokedCalls, logged } = gateway({ install: install({ expiresAt: Date.now() + 1000 }), oauth });
+  const { gw, saved, revoked: revokedCalls, logged } = gateway({ install: install({ expiresAt: Date.now() + 3_600_000 }), oauth }); // due, not expired
   gw.start();
   await Bun.sleep(10);
   let back = later(REFRESH_RETRY_MS + 1000);
@@ -363,6 +363,132 @@ test("Joystick not vouching for a refresh token is never by itself a reason to g
     back = later(REFRESH_RETRY_MAX_MS + REFRESH_RETRY_MS + 2000);
     expect(await gw.token()).toBe("access-2");
     expect(saved.map((s) => s.tokens.refreshToken)).toEqual(["refresh-2"]);
+    expect(revokedCalls()).toBe(0);
+  } finally {
+    back();
+    gw.stop();
+  }
+});
+
+test("an error answer from introspection neither wedges an install nor counts as the token endpoint's refusal", async () => {
+  // What Joystick answers when asked about a refresh token is unknown. Suppose it is an error, even one that reads
+  // like a refusal.
+  for (const answer of [new TokenError(400, '{"error":"unsupported_token_type"}'), new TokenError(400, '{"error":"invalid_grant"}'), new Error("answered without `active`")]) {
+    let refreshes = 0;
+    let accessAlive = true;
+    const oauth = {
+      refresh: async () => {
+        refreshes++;
+        if (refreshes === 1) throw new Error("The operation timed out");
+        return fresh(2);
+      },
+      introspect: async (token: string) => {
+        if (token.startsWith("refresh")) throw answer;
+        return { active: accessAlive };
+      },
+    } as unknown as OAuth;
+    const { gw, saved, revoked: revokedCalls, logged } = gateway({ install: install({ expiresAt: Date.now() + 3_600_000 }), oauth });
+    gw.start();
+    await Bun.sleep(10);
+    let back = later(REFRESH_RETRY_MS + 1000);
+    try {
+      expect(await gw.token()).toBe("access-1"); // held: the access token works
+      expect(logged("gateway.refresh_held")).toHaveLength(1);
+      accessAlive = false;
+      back();
+      back = later(REFRESH_RETRY_MAX_MS + REFRESH_RETRY_MS + 2000);
+      expect(await gw.token()).toBe("access-2"); // not wedged: presented once the access token is dead
+      expect(saved.map((s) => s.tokens.refreshToken)).toEqual(["refresh-2"]);
+      expect(revokedCalls()).toBe(0);
+      expect(logged("gateway.refresh_token_rejected")).toEqual([]);
+    } finally {
+      back();
+      gw.stop();
+    }
+  }
+});
+
+test("when Joystick can't say whether the access token works, that is an ordinary failure; past its own expiry it isn't asked", async () => {
+  let refreshes = 0;
+  const asked: string[] = [];
+  const oauth = {
+    refresh: async () => {
+      refreshes++;
+      if (refreshes === 1) throw new Error("The operation timed out");
+      return fresh(2);
+    },
+    introspect: async (token: string) => {
+      asked.push(token);
+      if (token.startsWith("refresh")) return { active: false };
+      throw new TokenError(400, '{"error":"invalid_grant"}'); // the introspection endpoint itself answers oddly
+    },
+  } as unknown as OAuth;
+  const { gw, revoked: revokedCalls, logged } = gateway({ install: install({ expiresAt: Date.now() + 3_600_000 }), oauth });
+  gw.start();
+  await Bun.sleep(10);
+  let back = later(REFRESH_RETRY_MS + 1000);
+  try {
+    expect(await gw.token()).toBe("access-1");
+    expect(refreshes).toBe(1); // nothing presented: not known whether the access token works
+    expect(revokedCalls()).toBe(0);
+    expect(logged("gateway.refresh_token_rejected")).toEqual([]);
+    expect(logged("gateway.token_refresh_failed")).toHaveLength(2); // the timeout, and this
+
+    back();
+    back = later(3_600_000 + REFRESH_RETRY_MAX_MS); // the access token's own expiry has passed
+    const before = asked.filter((t) => t.startsWith("access")).length;
+    expect(await gw.token()).toBe("access-2");
+    expect(asked.filter((t) => t.startsWith("access")).length).toBe(before);
+  } finally {
+    back();
+    gw.stop();
+  }
+});
+
+test("stopped while Joystick was being asked about the tokens: no refresh is sent afterwards; a token that is merely due is still handed out", async () => {
+  let refreshes = 0;
+  let answer!: () => void;
+  const oauth = {
+    refresh: async () => {
+      refreshes++;
+      throw new Error("The operation timed out");
+    },
+    introspect: async () => (await new Promise<void>((r) => (answer = r)), { active: true }),
+  } as unknown as OAuth;
+  const { gw } = gateway({ install: install({ expiresAt: Date.now() + 3_600_000 }), oauth });
+  gw.start();
+  await Bun.sleep(10);
+  expect(refreshes).toBe(1);
+  const back = later(REFRESH_RETRY_MS + 1000);
+  try {
+    const pending = gw.token(); // starts a refresh: it is at "asking about the refresh token"
+    await Bun.sleep(5);
+    gw.stop();
+    answer();
+    expect(await pending.catch(() => "rejected")).toBeDefined();
+    await Bun.sleep(10);
+    expect(refreshes).toBe(1);
+    expect(await gw.token()).toBe("access-1"); // due, stopped: handed out as it is
+    expect(gw.token(true)).rejects.toThrow();
+  } finally {
+    back();
+  }
+});
+
+test("while a refresh token stands refused, REST failures ask about the access token at most every 30 seconds, even when asking fails", async () => {
+  let introspections = 0;
+  const oauth = {
+    refresh: async () => Promise.reject(revoked()),
+    introspect: async () => (introspections++, Promise.reject(new Error("unreachable"))),
+  } as unknown as OAuth;
+  const { gw, revoked: revokedCalls } = gateway({ install: install({ expiresAt: Date.now() + 3_600_000 }), oauth });
+  await gw.token(); // refused: asked once
+  for (let i = 0; i < 50; i++) await gw.token(true).catch(() => {});
+  expect(introspections).toBe(1);
+  const back = later(31_000);
+  try {
+    for (let i = 0; i < 50; i++) await gw.token(true).catch(() => {});
+    expect(introspections).toBe(2);
     expect(revokedCalls()).toBe(0);
   } finally {
     back();
