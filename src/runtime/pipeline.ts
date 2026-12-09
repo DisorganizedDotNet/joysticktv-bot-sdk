@@ -109,6 +109,9 @@ export function createPipeline<S extends SettingsSchema>(
   const NO_HANDLER = "no handler for this event";
   const isThenable = (v: unknown): v is PromiseLike<unknown> => !!v && (typeof v === "object" || typeof v === "function") && typeof (v as any).then === "function";
   const errorText = (e: unknown) => (e instanceof Error ? `${e.name}: ${e.message}` : String(e));
+  /** The database is locked by something else for longer than its timeout. Every further statement would wait as long. */
+  const isBusy = (e: unknown) => /database is locked|SQLITE_BUSY/i.test(`${(e as { code?: unknown } | null)?.code ?? ""} ${errorText(e)}`);
+  let busySaid = false;
   /**
    * Bookkeeping around a tip's handler (in timer and promise callbacks) must never throw out: an unhandled rejection
    * ends the process, taking every tip held in memory with it.
@@ -122,13 +125,23 @@ export function createPipeline<S extends SettingsSchema>(
     }
   };
 
-  /** The tip's handler failed for good, or was never allowed another run: say so loudly and keep the row. */
-  function abandonTip(tip: Tip, id: string, starts: number, why?: string) {
-    rt.store.pending.abandon(id, why);
+  /**
+   * The tip's handler failed for good, or its last allowed run never reported back: say so loudly and keep the row.
+   * False, and nothing said, if the tip was no longer run `run`'s to give up on (another process settled it).
+   */
+  function abandonTip(tip: Tip, id: string, run: number, o: { error?: string; nextAttemptAt?: number }, silent = false): boolean {
+    if (!rt.store.pending.abandon(id, run, o)) return false;
     stats.tips_abandoned++;
     metrics.abandoned("tipped");
-    log.error("tip.abandoned", "a tip's handler didn't finish in any of its runs: the tip was NOT counted and is kept in pending_events", { channel: tip.channelId, event_id: id, runs: starts, amount: tip.amount });
-    onError(new Error(`a tip was given up on after ${starts} run(s) of its handler`), { where: "onTip", channelId: tip.channelId });
+    log.error(
+      "tip.abandoned",
+      silent
+        ? "a tip's last allowed run never reported back (its process stopped, its handler never settled, or it couldn't be started): the tip is taken as NOT counted and is kept in pending_events"
+        : "a tip's handler didn't finish in any of its runs: the tip was NOT counted and is kept in pending_events",
+      { channel: tip.channelId, event_id: id, runs: run, amount: tip.amount },
+    );
+    onError(new Error(`a tip was given up on after ${run} run(s) of its handler`), { where: "onTip", channelId: tip.channelId });
+    return true;
   }
 
   /**
@@ -191,7 +204,7 @@ export function createPipeline<S extends SettingsSchema>(
       if (!pendingId) return;
       guarded(tip, "a tip's failed run", () => {
         const wait = TIP_RETRY_MS[start - 1];
-        if (start >= maxStarts || wait === undefined) return abandonTip(tip, pendingId, start, errorText(e));
+        if (start >= maxStarts || wait === undefined) return void (abandonTip(tip, pendingId, start, { error: errorText(e) }) || lateResult("failed"));
         if (!rt.store.pending.failed(pendingId, start, errorText(e), wait)) return lateResult("failed");
         log.warn("tip.retry_scheduled", "a tip's handler failed; it will be run again", {
           channel: tip.channelId,
@@ -209,6 +222,7 @@ export function createPipeline<S extends SettingsSchema>(
         let out: unknown;
         atomic(() => {
           entered = true;
+          if (pendingId) warned.delete(`not-started:${pendingId}`);
           out = onTip(rt.channel(tip.channelId), forHandler);
           if (isThenable(out) || !pendingId) return;
           // Removed in the same transaction as the handler's own writes: counted and cleared together, or neither.
@@ -247,13 +261,15 @@ export function createPipeline<S extends SettingsSchema>(
    * "waiting" if the database can't take it right now (locked for longer than its timeout): the tip is then held in
    * memory and tried again every second.
    */
-  function takeInTip(tip: Tip, alreadyParked = false): "taken" | "duplicate" | "waiting" {
+  function takeInTip(tip: Tip, alreadyParked = false): "taken" | "duplicate" | "waiting" | "failing" {
     const id = tip.eventId!;
     let fresh: boolean;
     try {
       fresh = rt.store.pending.accept(id, "tipped", tip.channelId, tip as unknown as Record<string, unknown>, TIP_LEASE_MS);
     } catch (e) {
-      if (alreadyParked || parked.some((t) => t.eventId === id)) return "waiting"; // said once, when it was first held
+      // Said once, when it was first held. "failing": it can't be stored for a reason other than a busy database.
+      if (alreadyParked) return isBusy(e) ? "waiting" : "failing";
+      if (parked.some((t) => t.eventId === id)) return "waiting";
       parked.push(tip);
       if (parked.length > TIP_PARKED_MAX) {
         const lost = parked.shift()!;
@@ -591,15 +607,22 @@ export function createPipeline<S extends SettingsSchema>(
      * second. Safe to run in several processes on one database: each tip is taken by one of them.
      */
     retryPending() {
-      // Tips already handled whose row couldn't be removed: remove it now, or keep holding it.
+      // While the database is locked by something else, every statement waits out its whole timeout with the event
+      // loop stopped (nothing else runs: no renewals, no chat). So the pass ends at the first sign of it, and the next
+      // one, a second later, starts over.
+      const busy = (e: unknown) => {
+        if (!isBusy(e)) return false;
+        if (!busySaid) log.warn("tip.retry_waiting", "the database is busy: waiting tips are looked at again shortly", {}, e);
+        busySaid = true;
+        return true;
+      };
+      // Tips already handled whose row couldn't be removed: remove it now.
       for (const [id, run] of unfinished) {
         try {
           rt.store.pending.done(id, run);
           unfinished.delete(id);
-        } catch {
-          try {
-            rt.store.pending.renew(id, run, TIP_LEASE_MS);
-          } catch {}
+        } catch (e) {
+          if (busy(e)) return;
         }
       }
       // Runs that never started and are still counted: un-count them, so they can be started.
@@ -607,15 +630,28 @@ export function createPipeline<S extends SettingsSchema>(
         try {
           rt.store.pending.unstart(id, run, 0);
           unstarted.delete(id);
-        } catch {}
+        } catch (e) {
+          if (busy(e)) return;
+        }
       }
       // Tips held in memory, oldest first, one at a time: a tip leaves the list only once it is stored (or turns out
-      // to be a duplicate). If the database still can't take one, the rest wait for the next pass.
-      while (parked.length) {
-        if (takeInTip(parked[0]!, true) === "waiting") break;
+      // to be a duplicate). If the database is busy, the rest wait for the next pass. One that can't be stored for
+      // another reason goes to the back, so it doesn't hold up the ones behind it.
+      for (let left = parked.length; left > 0 && parked.length; left--) {
+        const head = parked[0]!;
+        const outcome = takeInTip(head, true);
+        if (outcome === "waiting") return;
         parked.shift();
+        if (outcome === "failing") parked.push(head);
       }
-      for (const row of rt.store.pending.due()) {
+      let due: ReturnType<typeof rt.store.pending.due>;
+      try {
+        due = rt.store.pending.due();
+      } catch (e) {
+        if (busy(e)) return;
+        throw e;
+      }
+      for (const row of due) {
         if (unfinished.has(row.id) || unstarted.has(row.id)) continue; // settled above when the database allows
         const mine = runningTips.get(row.id);
         if (mine) {
@@ -636,7 +672,7 @@ export function createPipeline<S extends SettingsSchema>(
           }
           if (row.attempts >= maxStarts) {
             // Its last allowed run started and never reported back (the process died, or the handler never settled).
-            abandonTip(tip, row.id, row.attempts, row.lastError ?? "its last run never finished");
+            abandonTip(tip, row.id, row.attempts, { error: row.lastError ?? "its last run never finished", nextAttemptAt: row.nextAttemptAt }, true);
             continue;
           }
           // The streamer may have blocked the viewer since the tip arrived: the same rule as for a new tip.
@@ -650,18 +686,22 @@ export function createPipeline<S extends SettingsSchema>(
           metrics.retried("tipped");
           deliverTip(tip, row.id, row.attempts + 1, row.receivedAt);
         } catch (e) {
-          // One row that can't be dealt with (the database turned busy) must not stop the others being looked at.
+          if (busy(e)) return;
+          // One row that can't be dealt with must not stop the others being looked at.
           log.error("tip.retry_failed", "a waiting tip couldn't be looked at; it stays where it is", { channel: row.channelId, event_id: row.id }, e);
         }
       }
+      busySaid = false;
     },
     /** Tips held in memory because the database couldn't store them yet. */
     get parked() {
       return parked.length;
     },
     /** The bot was removed from the channel: tips still held in memory for it go too. */
-    forgetChannel(channelId: string) {
+    forgetChannel(channelId: string): number {
+      const before = parked.length;
       parked = parked.filter((t) => t.channelId !== channelId);
+      return before - parked.length;
     },
     /** The note on rows this bot has no handler for (so housekeeping can find them). */
     unhandledNote: NO_HANDLER,

@@ -122,15 +122,21 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
   for (const k of Object.keys(builtInSettings)) groups[k] = k === "modsGetControlLink" ? "Control link" : "Spam protection";
   for (const k of Object.keys(cooldowns)) groups[k] = "Command cooldowns";
 
+  /** Tips for the channel that are still held in memory are never handled. Touches no database, so it can't fail. */
+  function dropHeldTips(channelId: string) {
+    const held = pipeline.forgetChannel(channelId);
+    if (held) log.warn("pending.removed", "tips still waiting to be stored were dropped with the channel", { channel: channelId, count: held });
+  }
+
   /** The channel has no install left: kill its control link, then let the bot forget or hide its data. */
   function uninstalled(channelId: string) {
+    dropHeldTips(channelId);
     // A control link from before the uninstall must not keep working (it could write data for a removed channel).
     if (store.channels.find(channelId)) store.channels.resetSecret(channelId);
     // Tips that were still waiting for their handler go with the channel: the handler would run for a channel the
     // bot no longer has, and the rows name viewers.
     const dropped = store.pending.removeChannel(channelId);
     if (dropped) log.warn("pending.removed", "unhandled tips were removed with the channel", { channel: channelId, count: dropped });
-    pipeline.forgetChannel(channelId);
     try {
       def.onUninstall?.(channelId);
     } catch (e) {
@@ -267,7 +273,10 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
   function handleEvent(ev: any) {
     // The streamer removed the bot. Joystick sends this on the connection that is about to stop working.
     const gone = parseUninstall(ev);
-    if (gone) return installs.remove(gone.channelId, "Joystick sent uninstalled");
+    if (gone) {
+      dropHeldTips(gone.channelId); // before anything that writes: removing the install can fail on a busy database
+      return installs.remove(gone.channelId, "Joystick sent uninstalled");
+    }
     const se = parseStreamEvent(ev);
     const change = se ? liveChange(se.type) : undefined;
     if (se && change !== undefined) live.set(se.channelId, change);

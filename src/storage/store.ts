@@ -100,8 +100,17 @@ export function createStore(db: SdkDb, clock: Clock, channelOf: (accessToken: st
         return db.transaction(
           (tx) => {
             const fresh = tx.insert(seenEvents).values({ id, at: now }).onConflictDoNothing().returning({ id: seenEvents.id }).all().length > 0;
-            if (fresh) tx.insert(pendingEvents).values({ id, type, channelId, payload, receivedAt: now, attempts: 1, nextAttemptAt: now + leaseMs }).run();
-            return fresh;
+            if (!fresh) return false;
+            // A row may be there although the id is no longer remembered as seen: one given up on is kept longer than
+            // seen ids are. Then this is a repeat of it, not a new event.
+            return (
+              tx
+                .insert(pendingEvents)
+                .values({ id, type, channelId, payload, receivedAt: now, attempts: 1, nextAttemptAt: now + leaseMs })
+                .onConflictDoNothing()
+                .returning({ id: pendingEvents.id })
+                .all().length > 0
+            );
           },
           { behavior: "immediate" },
         );
@@ -164,13 +173,18 @@ export function createStore(db: SdkDb, clock: Clock, channelOf: (accessToken: st
           .set({ nextAttemptAt: clock.now() + retryInMs, lastError: note.slice(0, 300) })
           .where(and(eq(pendingEvents.id, id), ne(pendingEvents.nextAttemptAt, NEVER)))
           .run(),
-      /** Given up on: kept for whoever runs the bot to look at, never run again. */
-      abandon: (id: string, error?: string) =>
-        void db
+      /**
+       * Given up on: kept for whoever runs the bot to look at, never run again. Only while run `run` still holds the
+       * tip; with `nextAttemptAt`, only if the row is also exactly as the caller read it (so a run that has just
+       * renewed its hold isn't given up on under it). False if nothing changed: somebody else already settled it.
+       */
+      abandon: (id: string, run: number, o: { error?: string; nextAttemptAt?: number } = {}): boolean =>
+        db
           .update(pendingEvents)
-          .set({ nextAttemptAt: NEVER, ...(error === undefined ? {} : { lastError: error.slice(0, 300) }) })
-          .where(eq(pendingEvents.id, id))
-          .run(),
+          .set({ nextAttemptAt: NEVER, ...(o.error === undefined ? {} : { lastError: o.error.slice(0, 300) }) })
+          .where(and(eq(pendingEvents.id, id), eq(pendingEvents.attempts, run), o.nextAttemptAt === undefined ? ne(pendingEvents.nextAttemptAt, NEVER) : eq(pendingEvents.nextAttemptAt, o.nextAttemptAt)))
+          .returning({ id: pendingEvents.id })
+          .all().length > 0,
       /** Rows nobody holds right now and whose wait is over, longest-waiting first. */
       due: (limit = 50) => db.select().from(pendingEvents).where(lte(pendingEvents.nextAttemptAt, clock.now())).orderBy(asc(pendingEvents.nextAttemptAt)).limit(limit).all(),
       /** Everything still stored, including what was given up on. */
