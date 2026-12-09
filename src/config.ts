@@ -1,0 +1,26 @@
+const env = Bun.env;
+
+export const num = (v: string | undefined, fallback: number) => {
+  const n = Number(v);
+  return v !== undefined && v !== "" && Number.isFinite(n) ? n : fallback;
+};
+
+/** Server settings every bot reads from its environment (.env on the box). */
+export function loadConfig(defaults: { dbPath: string }) {
+  return {
+    clientId: env.JOYSTICK_CLIENT_ID ?? "",
+    clientSecret: env.JOYSTICK_CLIENT_SECRET ?? "",
+    publicUrl: (env.PUBLIC_URL ?? "http://localhost:3000").replace(/\/$/, ""),
+    port: num(env.PORT, 3000),
+    dbPath: env.DB_PATH ?? defaults.dbPath,
+    sendIntervalMs: num(env.SEND_INTERVAL_MS, 2000),
+    sendQueueMax: num(env.SEND_QUEUE_MAX, 5),
+    // Per-IP request budget per minute for the web API (overlays poll about once a second).
+    apiRequestsPerMinute: num(env.API_REQUESTS_PER_MINUTE, 240),
+    enableTestRoutes: env.ENABLE_TEST_ROUTES === "true",
+    // Logs the first few raw tip events after each start (set LOG_RAW_TIPS=false to silence).
+    logRawTips: env.LOG_RAW_TIPS !== "false",
+  };
+}
+
+export type KitConfig = ReturnType<typeof loadConfig>;

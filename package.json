@@ -1,0 +1,33 @@
+{
+  "name": "joysticktv-bot-sdk",
+  "version": "0.0.0",
+  "description": "Unofficial SDK for building Joystick.tv chat bots with Bun: OAuth installs, the gateway connection, commands, settings, spam protection and a streamer control API.",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./schema": "./src/schema.ts",
+    "./testing": "./src/testing.ts",
+    "./types": "./src/types.ts",
+    "./commands": "./src/commands.ts",
+    "./settings": "./src/settings.ts",
+    "./static": "./src/static.ts"
+  },
+  "files": ["src"],
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit -p .",
+    "db:generate": "drizzle-kit generate"
+  },
+  "dependencies": {
+    "@elysiajs/eden": "1.4.9",
+    "drizzle-orm": "0.45.4",
+    "elysia": "1.4.32"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "drizzle-kit": "0.31.11",
+    "typescript": "7.0.2"
+  }
+}

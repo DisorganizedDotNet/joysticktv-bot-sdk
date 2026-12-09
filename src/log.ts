@@ -1,0 +1,100 @@
+/**
+ * One JSON object per line, so the log store (Grafana Cloud's Loki, see docs/observability.md) parses every field:
+ *
+ *   {"level":"info","bot":"hypetrain","install":3,"event":"gateway.connected","msg":"connected to Joystick gateway"}
+ *   {"level":"error","bot":"dares","channel":"abc","event":"handler.failed","where":"onTip","msg":"onTip failed","err":"TypeError: x is undefined","stack":"at …"}
+ *
+ * Field order: level, bot, the logger's fixed fields, event, the call's fields, msg, error fields.
+ *
+ * Privacy (settled rule): log shapes, counts and ids only. Never a username, chat text, tip message, token or control
+ * secret, in a field or in `msg`. Error messages are logged, so never put viewer text in a thrown error's message.
+ *
+ * `info` goes to stdout; `warn` and `error` go to stderr, as console.warn/console.error did before.
+ */
+
+/** A field: a primitive, or a small JSON value (e.g. an event's shape), written as nested JSON. */
+export type LogValue = string | number | boolean | null | undefined | { [k: string]: unknown } | unknown[];
+export type LogFields = Record<string, LogValue>;
+export type LogLevel = "info" | "warn" | "error";
+
+export type Logger = {
+  info(event: string, msg: string, fields?: LogFields): void;
+  warn(event: string, msg: string, fields?: LogFields, err?: unknown): void;
+  error(event: string, msg: string, fields?: LogFields, err?: unknown): void;
+  /** A logger that adds `fields` (e.g. `{ install: 3 }`) to every line. */
+  child(fields: LogFields): Logger;
+};
+
+/** Where lines go; tests pass their own. */
+export type LogSink = (level: LogLevel, line: string) => void;
+
+const consoleSink: LogSink = (level, line) =>
+  level === "error" ? console.error(line) : level === "warn" ? console.warn(line) : console.log(line);
+
+/** Longest value written for one field; longer ones are cut (a runaway error body must not flood the store). */
+export const MAX_VALUE = 1000;
+/** Stack frames kept per error. */
+export const MAX_FRAMES = 12;
+
+/** A field's value as written: long strings are cut; a nested value whose JSON is too long becomes that JSON, cut. */
+export function fieldValue(v: LogValue): unknown {
+  if (typeof v === "string") return v.length > MAX_VALUE ? `${v.slice(0, MAX_VALUE)}…` : v;
+  if (v !== null && typeof v === "object") {
+    const json = safeJson(v);
+    return json.length > MAX_VALUE * 4 ? `${json.slice(0, MAX_VALUE * 4)}…` : v;
+  }
+  return v;
+}
+
+const KEY = /^[a-z_][a-z0-9_]*$/;
+
+/** Fields for an error: its name and message, its stack (frames only, one line), and its primitive own properties. */
+export function errorFields(err: unknown): LogFields {
+  if (!(err instanceof Error)) return { err: typeof err === "string" ? err : safeJson(err) };
+  const out: LogFields = { err: `${err.name}: ${err.message}` };
+  for (const [k, v] of Object.entries(err)) {
+    const key = `err_${k.toLowerCase()}`;
+    if (KEY.test(key) && (typeof v === "string" || typeof v === "number" || typeof v === "boolean")) out[key] = v;
+  }
+  const frames = (err.stack ?? "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith("at "))
+    .slice(0, MAX_FRAMES);
+  if (frames.length) out.stack = frames.join("\n");
+  if (err.cause !== undefined) out.cause = err.cause instanceof Error ? `${err.cause.name}: ${err.cause.message}` : safeJson(err.cause);
+  return out;
+}
+
+function safeJson(v: unknown): string {
+  try {
+    return JSON.stringify(v) ?? String(v);
+  } catch {
+    return String(v);
+  }
+}
+
+/** Formats one line: a JSON object (always one line: JSON escapes newlines). Empty fields are left out. */
+export function formatLine(level: LogLevel, base: LogFields, event: string, msg: string, fields: LogFields = {}, err?: unknown): string {
+  const all: LogFields = { level, ...base, event, ...fields, msg, ...(err === undefined ? {} : errorFields(err)) };
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(all)) if (v !== undefined && v !== null) out[k] = fieldValue(v);
+  return safeJson(out);
+}
+
+export function createLogger(bot: string, base: LogFields = {}, sink: LogSink = consoleSink): Logger {
+  const fixed: LogFields = { bot, ...base };
+  const write = (level: LogLevel, event: string, msg: string, fields?: LogFields, err?: unknown) => {
+    try {
+      sink(level, formatLine(level, fixed, event, msg, fields, err));
+    } catch {
+      // Logging must never break the bot.
+    }
+  };
+  return {
+    info: (event, msg, fields) => write("info", event, msg, fields),
+    warn: (event, msg, fields, err) => write("warn", event, msg, fields, err),
+    error: (event, msg, fields, err) => write("error", event, msg, fields, err),
+    child: (fields) => createLogger(bot, { ...base, ...fields }, sink),
+  };
+}

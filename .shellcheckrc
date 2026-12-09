@@ -1,0 +1,2 @@
+# SC1007: `VAR= command` (an empty value for one command) is deliberate in the ssh wrappers.
+disable=SC1007
