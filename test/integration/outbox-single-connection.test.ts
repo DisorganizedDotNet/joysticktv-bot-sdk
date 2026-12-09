@@ -396,3 +396,35 @@ test("per-install connections stay the default", async () => {
   expect(await until(() => w.said("chB").length === 1)).toBe(true);
   expect(w.joystick.actions.at(-1)!.viaToken).toBe(w.joystick.installs.get("chB")!.access);
 });
+
+test("when the database can't take a record, every channel's queue backs off together, and both set-up steps of an install are tried", async () => {
+  const w = world();
+  const a = w.bot();
+  // The first set-up step fails for chA; the second (asking Joystick whether the channel is live) must still happen.
+  const channels = a.bot.rt.store.channels as any;
+  const realSetScope = channels.setScope;
+  let calls = 0;
+  channels.setScope = (...args: unknown[]) => {
+    if (++calls === 2) throw new Error("database is locked");
+    return realSetScope(...args);
+  };
+  await w.install(a, "chA");
+  await w.install(a, "chB");
+  expect(await until(() => w.joystick.subscribed("chA") === 1 && w.joystick.subscribed("chB") === 1)).toBe(true);
+  expect(await until(() => w.joystick.rest.filter((r) => r.path === "/api/v1/me/stream").length >= 2)).toBe(true);
+
+  const outgoing = a.bot.rt.store.outgoing as any;
+  const realAdd = outgoing.add;
+  let adds = 0;
+  outgoing.add = () => {
+    adds++;
+    throw new Error("database is locked");
+  };
+  a.bot.rt.say("chA", "one");
+  a.bot.rt.say("chB", "two");
+  a.bot.rt.say("chA", "three");
+  outgoing.add = realAdd;
+  expect(await until(() => w.said("chA").length === 2 && w.said("chB").length === 1)).toBe(true);
+  expect(adds).toBe(1); // one failed try for the whole bot, not one per channel or per message
+  expect(w.logs.filter((l) => l.event === "outbox.journal_failed")).toHaveLength(1);
+});
