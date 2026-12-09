@@ -112,6 +112,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     // bot no longer has, and the rows name viewers.
     const dropped = store.pending.removeChannel(channelId);
     if (dropped) log.warn("pending.removed", "unhandled tips were removed with the channel", { channel: channelId, count: dropped });
+    pipeline.forgetChannel(channelId);
     try {
       def.onUninstall?.(channelId);
     } catch (e) {
@@ -349,8 +350,8 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
         try {
           store.pruneSeen();
           // Tips that were given up on name a viewer: they are kept a month for whoever runs the bot, then removed.
-          const old = store.pending.pruneAbandoned(30 * 86_400_000);
-          if (old) log.warn("pending.pruned", "tips given up on more than 30 days ago were removed", { count: old });
+          const old = store.pending.prune(30 * 86_400_000, pipeline.unhandledNote);
+          if (old) log.warn("pending.pruned", "tips that arrived more than 30 days ago and were never handled were removed", { count: old });
         } catch (e) {
           log.error("housekeeping.failed", "hourly clean-up failed", {}, e);
         }

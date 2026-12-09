@@ -5,7 +5,7 @@ import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createBot, parseTip, type BotOptions, type Tip } from "../../src";
-import { TIP_LEASE_MS, TIP_RETRY_MS } from "../../src/runtime/pipeline";
+import { TIP_HANDLER_TIMEOUT_MS, TIP_LEASE_MS, TIP_RETRY_MS } from "../../src/runtime/pipeline";
 import type { ErrorContext } from "../../src/telemetry";
 import { minimalCommands, testBot } from "../../src/testing";
 
@@ -139,11 +139,15 @@ test("a handler that never finishes doesn't hold its tip for ever: it is started
   let calls = 0;
   const { t, logged, pending } = harness({ onTip: () => (calls++, new Promise<void>(() => {})) });
   t.tip("kat", 60, { id: "hung-1" });
+  t.advance(TIP_LEASE_MS / 1000 + 1); // its hold has lapsed, but this process knows it is still running it
+  t.bot.retryPending();
+  expect(calls).toBe(1);
   for (let i = 0; i < 10; i++) {
-    t.advance(TIP_LEASE_MS / 1000); // the run's hold on the tip runs out (nothing renews it on this clock)
+    t.advance(TIP_HANDLER_TIMEOUT_MS / 1000 + 1); // past the time limit for one run
     t.bot.retryPending();
   }
   expect(calls).toBe(TIP_RETRY_MS.length + 1);
+  expect(logged("tip.handler_slow").length).toBeGreaterThanOrEqual(TIP_RETRY_MS.length);
   expect(logged("tip.abandoned")).toHaveLength(1);
   expect(pending().map((p) => p.id)).toEqual(["hung-1"]);
   t.bot.stop();
@@ -271,4 +275,188 @@ test("shutdown waits for a handler that is still working, with the database stil
   t.tip("kat", 5, { id: "s1" });
   await t.bot.shutdown("SIGTERM", { exit: () => void order.push("exit") });
   expect(order).toEqual(["handler finished", "exit"]);
+});
+
+// ---------- found by the second review ----------
+
+test("a database error while recording an async handler's result never ends the process, and the tip isn't run again", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (e: unknown) => void unhandled.push(e);
+  process.on("unhandledRejection", onUnhandled);
+  let calls = 0;
+  const { t, logged, pending } = harness({
+    onTip: async () => {
+      calls++;
+      await Bun.sleep(5);
+    },
+  });
+  const store = t.bot.rt.store.pending as any;
+  const realDone = store.done;
+  let busy = true;
+  store.done = (...args: unknown[]) => {
+    if (busy) throw new Error("database is locked");
+    return realDone(...args);
+  };
+  t.tip("kat", 80, { id: "busy-1" });
+  await Bun.sleep(30);
+  expect(logged("tip.bookkeeping_failed")).toHaveLength(1);
+  expect(pending()).toHaveLength(1); // handled, but its row is still there
+
+  t.advance(3600);
+  t.bot.retryPending(); // still busy: it must not be started again
+  expect(calls).toBe(1);
+  busy = false;
+  t.bot.retryPending();
+  expect(pending()).toEqual([]);
+  expect(calls).toBe(1);
+
+  // The failure path is guarded the same way.
+  const realFailed = store.failed;
+  store.failed = () => {
+    throw new Error("database is locked");
+  };
+  const failing = harness({ onTip: async () => Promise.reject(new Error("nope")) });
+  (failing.t.bot.rt.store.pending as any).failed = store.failed;
+  failing.t.tip("kat", 5, { id: "busy-2" });
+  await Bun.sleep(30);
+  expect(failing.logged("tip.bookkeeping_failed")).toHaveLength(1);
+  store.failed = realFailed;
+  process.off("unhandledRejection", onUnhandled);
+  expect(unhandled).toEqual([]);
+});
+
+test("a run that reports after another run has taken the tip changes nothing, and says so", async () => {
+  const path = join(tmpdir(), `sdk-fence-${crypto.randomUUID()}.sqlite`);
+  let now = 1_800_000_000_000;
+  const clock = { now: () => now };
+  const settle: Record<string, { ok: () => void; fail: (e: Error) => void }> = {};
+  const lines: any[] = [];
+  const make = (name: string) =>
+    createBot(
+      {
+        info: { name: "Fence", slug: "fence", command: "fence", emoji: "🚧", operatorName: "Test", contactEmail: "" },
+        scopes: [],
+        ...minimalCommands,
+        onTip: () => new Promise<void>((ok, fail) => (settle[name] = { ok, fail })),
+      },
+      { clock, config: { dbPath: path, publicUrl: "http://localhost", logRawTips: false }, logSink: (level, line) => void lines.push({ level, by: name, ...JSON.parse(line) }) },
+    );
+  const a = make("A");
+  const b = make("B");
+  a.handleEvent({ v: 2, type: "tipped", id: "f1", channel_id: "ch", data: { who: "kat", how_much: 5, is_test: false } }); // A: run 1
+  now += TIP_LEASE_MS + 1; // A's hold lapses (its process stalled)
+  b.retryPending(); // B takes the tip: run 2
+  const held = () => b.rt.store.pending.all().map((p) => [p.attempts, p.nextAttemptAt - now]);
+  expect(held()).toEqual([[2, TIP_LEASE_MS]]);
+
+  settle.A!.fail(new Error("run 1 fails late"));
+  await Bun.sleep(10);
+  expect(held()).toEqual([[2, TIP_LEASE_MS]]); // B's hold is untouched: no early third run
+  expect(lines.filter((l) => l.event === "tip.late_result" && l.by === "A")).toHaveLength(1);
+
+  settle.B!.ok();
+  await Bun.sleep(10);
+  expect(b.rt.store.pending.all()).toEqual([]);
+  a.stop();
+  b.stop();
+  a.db.$client.close();
+  b.db.$client.close();
+  for (const f of [path, `${path}-wal`, `${path}-shm`]) rmSync(f, { force: true });
+});
+
+test("a run that couldn't even start (the database was busy) isn't counted as one of the tip's runs", () => {
+  const path = join(tmpdir(), `sdk-unstart-${crypto.randomUUID()}.sqlite`);
+  const { Database } = require("bun:sqlite") as typeof import("bun:sqlite");
+  const counted: number[] = [];
+  const lines: any[] = [];
+  let now = 1_800_000_000_000;
+  const bot = createBot(
+    { info: { name: "Once", slug: "unstart", command: "once", emoji: "1️⃣", operatorName: "Test", contactEmail: "" }, scopes: [], ...minimalCommands, tipRetries: 0, onTip: (_c, tip) => void counted.push(tip.amount) },
+    { clock: { now: () => now }, config: { dbPath: path, publicUrl: "http://localhost", logRawTips: false }, logSink: (level, line) => void lines.push({ level, ...JSON.parse(line) }) },
+  );
+  bot.db.$client.run("PRAGMA busy_timeout = 30");
+  const other = new Database(path);
+  // The database is locked by something else in the moment between taking the tip in and starting its handler.
+  const store = bot.rt.store.pending as any;
+  const realAccept = store.accept;
+  store.accept = (...args: unknown[]) => {
+    const fresh = realAccept(...args);
+    other.run("BEGIN IMMEDIATE");
+    return fresh;
+  };
+  bot.handleEvent({ v: 2, type: "tipped", id: "u1", channel_id: "ch", data: { who: "kat", how_much: 900, is_test: false } });
+  other.run("COMMIT");
+  expect(counted).toEqual([]);
+  expect(lines.filter((l) => l.event === "tip.abandoned" || l.event === "handler.failed")).toEqual([]);
+  expect(lines.filter((l) => l.event === "tip.not_started")).toHaveLength(1);
+
+  now += 1001;
+  bot.retryPending();
+  expect(counted).toEqual([900]); // its one allowed run, which it still had
+  expect(bot.rt.store.pending.all()).toEqual([]);
+  bot.db.$client.close();
+  other.close();
+  for (const f of [path, `${path}-wal`, `${path}-shm`]) rmSync(f, { force: true });
+});
+
+test("tips held in memory are said once, wait in order, and none is dropped when a pass can only store some of them", () => {
+  const path = join(tmpdir(), `sdk-parked-${crypto.randomUUID()}.sqlite`);
+  const { Database } = require("bun:sqlite") as typeof import("bun:sqlite");
+  const counted: string[] = [];
+  const lines: any[] = [];
+  const bot = createBot(
+    { info: { name: "Park", slug: "park", command: "park", emoji: "🅿️", operatorName: "Test", contactEmail: "" }, scopes: [], ...minimalCommands, onTip: (_c, tip) => void counted.push(tip.eventId!) },
+    { config: { dbPath: path, publicUrl: "http://localhost", logRawTips: false }, logSink: (level, line) => void lines.push({ level, ...JSON.parse(line) }) },
+  );
+  bot.db.$client.run("PRAGMA busy_timeout = 20");
+  const other = new Database(path);
+  const tip = (id: string) => ({ v: 2, type: "tipped", id, channel_id: "ch", data: { who: "kat", how_much: 5, is_test: false } });
+  other.run("BEGIN IMMEDIATE");
+  for (const id of ["p1", "p2", "p3"]) bot.handleEvent(tip(id));
+  bot.retryPending();
+  bot.retryPending();
+  expect(lines.filter((l) => l.event === "tip.intake_failed").map((l) => l.event_id)).toEqual(["p1", "p2", "p3"]); // once each, not once a pass
+  other.run("COMMIT");
+
+  // The database turns busy again right after the first one is stored.
+  const store = bot.rt.store.pending as any;
+  const realAccept = store.accept;
+  let stored = 0;
+  store.accept = (...args: unknown[]) => {
+    if (stored >= 1) throw new Error("database is locked");
+    stored++;
+    return realAccept(...args);
+  };
+  bot.retryPending();
+  expect(counted).toEqual(["p1"]);
+  store.accept = realAccept;
+  bot.retryPending();
+  expect(counted).toEqual(["p1", "p2", "p3"]);
+  expect(bot.rt.store.pending.all()).toEqual([]);
+  bot.db.$client.close();
+  other.close();
+  for (const f of [path, `${path}-wal`, `${path}-shm`]) rmSync(f, { force: true });
+});
+
+test("tipRetries that isn't a whole number from 0 to 5 can't make a tip run for ever", () => {
+  for (const [given, runs] of [
+    [Number.NaN, 6],
+    [1.5, 2],
+    [-3, 1],
+    [99, 6],
+  ] as const) {
+    let calls = 0;
+    const t = testBot((opts: BotOptions) =>
+      createBot(
+        { info: { name: "N", slug: `n${runs}${calls}`, command: "n", emoji: "#️⃣", operatorName: "Test", contactEmail: "" }, scopes: [], ...minimalCommands, tipRetries: given, onTip: () => (calls++, Promise.reject(new Error("no"))) },
+        { ...opts, logSink: () => {} },
+      ),
+    );
+    t.tip("kat", 5, { id: "n1" });
+    for (let i = 0; i < 12; i++) {
+      t.advance(1000);
+      t.bot.retryPending();
+    }
+    expect([given, calls]).toEqual([given, runs]);
+  }
 });
