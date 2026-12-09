@@ -1,116 +1,24 @@
-import type { BotConfig } from "../runtime/config";
+// The connection to Joystick's gateway (the ActionCable protocol over a WebSocket): subscribe, receive events, send
+// actions, reconnect when it drops, and keep the install's token fresh. Pacing what is sent is the caller's job.
 import { createLogger, type Logger } from "../telemetry/log";
-import { Outbox, type Outgoing } from "../runtime/outbox";
-import { tokenScope, type Install, type Store, type Tokens } from "../storage/store";
+import { REFRESH_EARLY_MS, TokenError, tokenScope, type OAuth, type Tokens } from "./oauth";
 
-const API = "https://api.joystick.tv";
 // ActionCable matches subscriptions by this exact string, so sends must reuse it.
 const IDENTIFIER = JSON.stringify({ channel: "GatewayChannel", event_version: "v2" });
-export const REFRESH_EARLY_MS = 24 * 60 * 60 * 1000; // refresh a day before expiry
 /**
- * Joystick's gateway (ActionCable) pings every 3 seconds. A socket that hears nothing for this long is dead even if
- * it never closed (a router reboot or NAT timeout leaves it half-open, and nothing would ever notice).
+ * Joystick's gateway pings every 3 seconds. A socket that hears nothing for this long is dead even if it never closed
+ * (a router reboot or NAT timeout leaves it half-open, and nothing would ever notice).
  */
 export const STALE_MS = 30_000;
 
-/** The subset of `fetch` the SDK uses, so tests can pass a fake. */
-export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
-
-// ---------- OAuth ----------
-
-export type OAuth = ReturnType<typeof createOAuth>;
-export type TokenResult = Tokens & { scope: string | null };
-
-export class TokenError extends Error {
-  /** The OAuth `error` code from the response body, e.g. "invalid_grant" or "invalid_client", if there was one. */
-  readonly code: string | null;
-  constructor(
-    readonly status: number,
-    body: string,
-  ) {
-    super(`Token request failed: ${status} ${body}`);
-    let code: unknown = null;
-    try {
-      code = JSON.parse(body)?.error;
-    } catch {}
-    this.code = typeof code === "string" ? code : null;
-  }
-  /**
-   * Joystick refused this install's grant itself (revoked, expired or reused refresh token). Only `invalid_grant`
-   * counts: a 401 `invalid_client` means the bot's own client id or secret is wrong (a configuration mistake), and
-   * must never wipe installs.
-   */
-  get isRevoked() {
-    return (this.status === 400 || this.status === 401) && this.code === "invalid_grant";
-  }
-}
-
-/** What Joystick's token introspection says (RFC 7662). A revoked, expired or unknown token is just `{ active: false }`. */
-export type TokenInfo = { active: boolean; client_id?: string; username?: string; exp?: number; iat?: number; sub?: string };
-
-export function createOAuth(config: BotConfig, scopes: string[], fetchImpl: Fetch = (url, init) => fetch(url, init)) {
-  const redirectUri = `${config.publicUrl}/callback`;
-  const clientHeaders = {
-    Authorization: `Basic ${btoa(`${config.clientId}:${config.clientSecret}`)}`,
-    "Content-Type": "application/x-www-form-urlencoded",
-    Accept: "application/json",
-  };
-
-  async function tokenRequest(params: Record<string, string>): Promise<TokenResult> {
-    const res = await fetchImpl(`${API}/api/oauth/token`, {
-      method: "POST",
-      headers: clientHeaders,
-      body: new URLSearchParams(params),
-    });
-    if (!res.ok) throw new TokenError(res.status, await res.text());
-    const j: any = await res.json();
-    return {
-      accessToken: j.access_token,
-      refreshToken: j.refresh_token,
-      expiresAt: Date.now() + Number(j.expires_in ?? 0) * 1000,
-      scope: typeof j.scope === "string" ? j.scope : null,
-    };
-  }
-
-  return {
-    authorizeUrl(state: string) {
-      const p = new URLSearchParams({
-        response_type: "code",
-        client_id: config.clientId,
-        scope: scopes.join(" "),
-        state,
-        redirect_uri: redirectUri,
-      });
-      return `https://joystick.tv/api/oauth/authorize?${p}`;
-    },
-    exchangeCode: (code: string) => tokenRequest({ grant_type: "authorization_code", code, redirect_uri: redirectUri }),
-    refresh: (refreshToken: string) => tokenRequest({ grant_type: "refresh_token", refresh_token: refreshToken }),
-    /**
-     * Asks Joystick whether a token (access or refresh) is still good, without using it up. Rejects if Joystick doesn't
-     * answer properly, so "couldn't ask" is never mistaken for "revoked".
-     */
-    async introspect(token: string): Promise<TokenInfo> {
-      const res = await fetchImpl(`${API}/api/oauth/introspect`, { method: "POST", headers: clientHeaders, body: new URLSearchParams({ token }) });
-      if (!res.ok) throw new TokenError(res.status, await res.text());
-      const j: any = await res.json();
-      if (typeof j?.active !== "boolean") throw new TokenError(res.status, "introspection answered without `active`");
-      return j as TokenInfo;
-    },
-    /** Ends an install at Joystick: pass its refresh token and every token it has stops working. */
-    async revoke(refreshToken: string): Promise<void> {
-      const res = await fetchImpl(`${API}/api/oauth/revoke`, { method: "POST", headers: clientHeaders, body: new URLSearchParams({ token: refreshToken }) });
-      if (!res.ok) throw new TokenError(res.status, await res.text());
-    },
-  };
-}
-
-// ---------- Gateway (one websocket per installed channel) ----------
+/** The install a connection acts for. `id` only names it in logs and in `saveTokens`. */
+export type GatewayInstall = Tokens & { id: number; channelId: string | null };
 
 export type GatewayOptions = {
-  install: Install;
+  install: GatewayInstall;
   oauth: OAuth;
-  store: Store;
-  config: BotConfig;
+  /** Stores the install's new tokens after a refresh. Called before the new token is used. */
+  saveTokens: (installId: number, tokens: Tokens) => void;
   tag: string;
   /** The bot's logger; the gateway adds `install=<id>` to every line. Defaults to one named after `tag`. */
   log?: Logger;
@@ -119,6 +27,8 @@ export type GatewayOptions = {
   onScope?: (scope: string | null) => void;
   /** Joystick refused an action on this connection (already logged; for counting). */
   onError?: () => void;
+  /** The subscription was confirmed: actions can be sent now. */
+  onConnected?: () => void;
 };
 
 export class Gateway {
@@ -128,8 +38,7 @@ export class Gateway {
   private retries = 0;
   private stopped = false;
   private timer?: ReturnType<typeof setInterval>;
-  private install: Install;
-  private outbox: Outbox;
+  private install: GatewayInstall;
   private refreshing?: Promise<void>;
   private log: Logger;
   /** When the current socket's subscription was confirmed (0 while not connected), for the disconnect log line. */
@@ -141,7 +50,6 @@ export class Gateway {
   constructor(private o: GatewayOptions) {
     this.install = o.install;
     this.log = (o.log ?? createLogger(o.tag)).child({ install: o.install.id });
-    this.outbox = new Outbox((ch, msg) => this.sendNow(ch, msg), o.config.sendIntervalMs, o.config.sendQueueMax, this.log);
   }
 
   /** Subscribed to Joystick's gateway right now (for the heartbeat log line). */
@@ -159,16 +67,10 @@ export class Gateway {
       });
   }
 
-  /** Chat messages still queued to go out (shutdown waits briefly for these). */
-  get waiting() {
-    return this.outbox.waiting;
-  }
-
   stop() {
     this.stopped = true;
     clearInterval(this.timer);
     clearInterval(this.watchdog);
-    this.outbox.clear();
     this.ws?.close();
   }
 
@@ -176,11 +78,6 @@ export class Gateway {
   async token(force = false): Promise<string> {
     await this.ensureFresh(force);
     return this.install.accessToken;
-  }
-
-  /** Queues a message; the outbox paces and prioritizes what actually goes out. */
-  send(channelId: string, msg: Outgoing) {
-    this.outbox.enqueue(channelId, msg);
   }
 
   /** Returns true if the install was revoked and the gateway has stopped. */
@@ -207,15 +104,6 @@ export class Gateway {
     return true;
   }
 
-  /** Returns false when the socket isn't ready, so the outbox keeps the message and tries again shortly. */
-  private sendNow(channelId: string, msg: Outgoing): boolean {
-    return this.action(
-      msg.kind === "whisper" && msg.to
-        ? { action: "send_whisper", username: msg.to, text: msg.text, channel_id: channelId }
-        : { action: "send_message", text: msg.text, channel_id: channelId },
-    );
-  }
-
   /** Refreshes the token when due. Concurrent callers share one refresh, so a refresh token is never used twice. */
   private ensureFresh(force = false): Promise<void> {
     if (!force && this.install.expiresAt - Date.now() > REFRESH_EARLY_MS) return Promise.resolve();
@@ -227,7 +115,7 @@ export class Gateway {
     const t = await this.o.oauth.refresh(this.install.refreshToken);
     if (this.stopped) return; // replaced meanwhile: the new gateway owns the install's tokens now
     const tokens = { accessToken: t.accessToken, refreshToken: t.refreshToken, expiresAt: t.expiresAt };
-    this.o.store.installs.update(this.install.id, tokens);
+    this.o.saveTokens(this.install.id, tokens);
     this.install = { ...this.install, ...tokens };
     const scope = t.scope ?? tokenScope(t.accessToken);
     if (scope) this.o.onScope?.(scope);
@@ -262,7 +150,7 @@ export class Gateway {
         case "confirm_subscription":
           this.retries = 0;
           this.subscribed = true;
-          this.outbox.resume();
+          this.o.onConnected?.();
           this.connectedAt = Date.now();
           this.log.info("gateway.connected", "connected to Joystick gateway");
           return;

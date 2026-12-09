@@ -1,0 +1,120 @@
+// Joystick's OAuth: the consent link, exchanging and refreshing tokens, asking whether a token is still good, and
+// ending an install. See https://support.joystick.tv/developer_support/.
+
+export const API = "https://api.joystick.tv";
+export const REFRESH_EARLY_MS = 24 * 60 * 60 * 1000; // refresh a day before expiry
+
+/** What the bot needs to act as itself: its application's credentials and where Joystick sends streamers back. */
+export type OAuthConfig = { clientId: string; clientSecret: string; publicUrl: string };
+/** One install's tokens. Joystick replaces the refresh token on every refresh: always keep the newest. */
+export type Tokens = { accessToken: string; refreshToken: string; expiresAt: number };
+
+/** Joystick access tokens are JWTs carrying the installing channel's id. */
+export function tokenChannel(accessToken: string): string | null {
+  try {
+    const payload = JSON.parse(Buffer.from(accessToken.split(".")[1] ?? "", "base64url").toString());
+    return typeof payload.channel_id === "string" ? payload.channel_id : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The scopes granted to an install, from its access token (space-separated), or null. */
+export function tokenScope(accessToken: string): string | null {
+  try {
+    const payload = JSON.parse(Buffer.from(accessToken.split(".")[1] ?? "", "base64url").toString());
+    const s = payload.scope ?? payload.install_scope;
+    return Array.isArray(s) ? s.join(" ") : typeof s === "string" ? s : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The subset of `fetch` the SDK uses, so tests can pass a fake. */
+export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
+
+export type OAuth = ReturnType<typeof createOAuth>;
+export type TokenResult = Tokens & { scope: string | null };
+
+export class TokenError extends Error {
+  /** The OAuth `error` code from the response body, e.g. "invalid_grant" or "invalid_client", if there was one. */
+  readonly code: string | null;
+  constructor(
+    readonly status: number,
+    body: string,
+  ) {
+    super(`Token request failed: ${status} ${body}`);
+    let code: unknown = null;
+    try {
+      code = JSON.parse(body)?.error;
+    } catch {}
+    this.code = typeof code === "string" ? code : null;
+  }
+  /**
+   * Joystick refused this install's grant itself (revoked, expired or reused refresh token). Only `invalid_grant`
+   * counts: a 401 `invalid_client` means the bot's own client id or secret is wrong (a configuration mistake), and
+   * must never wipe installs.
+   */
+  get isRevoked() {
+    return (this.status === 400 || this.status === 401) && this.code === "invalid_grant";
+  }
+}
+
+/** What Joystick's token introspection says (RFC 7662). A revoked, expired or unknown token is just `{ active: false }`. */
+export type TokenInfo = { active: boolean; client_id?: string; username?: string; exp?: number; iat?: number; sub?: string };
+
+export function createOAuth(config: OAuthConfig, scopes: string[], fetchImpl: Fetch = (url, init) => fetch(url, init)) {
+  const redirectUri = `${config.publicUrl}/callback`;
+  const clientHeaders = {
+    Authorization: `Basic ${btoa(`${config.clientId}:${config.clientSecret}`)}`,
+    "Content-Type": "application/x-www-form-urlencoded",
+    Accept: "application/json",
+  };
+
+  async function tokenRequest(params: Record<string, string>): Promise<TokenResult> {
+    const res = await fetchImpl(`${API}/api/oauth/token`, {
+      method: "POST",
+      headers: clientHeaders,
+      body: new URLSearchParams(params),
+    });
+    if (!res.ok) throw new TokenError(res.status, await res.text());
+    const j: any = await res.json();
+    return {
+      accessToken: j.access_token,
+      refreshToken: j.refresh_token,
+      expiresAt: Date.now() + Number(j.expires_in ?? 0) * 1000,
+      scope: typeof j.scope === "string" ? j.scope : null,
+    };
+  }
+
+  return {
+    authorizeUrl(state: string) {
+      const p = new URLSearchParams({
+        response_type: "code",
+        client_id: config.clientId,
+        scope: scopes.join(" "),
+        state,
+        redirect_uri: redirectUri,
+      });
+      return `https://joystick.tv/api/oauth/authorize?${p}`;
+    },
+    exchangeCode: (code: string) => tokenRequest({ grant_type: "authorization_code", code, redirect_uri: redirectUri }),
+    refresh: (refreshToken: string) => tokenRequest({ grant_type: "refresh_token", refresh_token: refreshToken }),
+    /**
+     * Asks Joystick whether a token (access or refresh) is still good, without using it up. Rejects if Joystick doesn't
+     * answer properly, so "couldn't ask" is never mistaken for "revoked".
+     */
+    async introspect(token: string): Promise<TokenInfo> {
+      const res = await fetchImpl(`${API}/api/oauth/introspect`, { method: "POST", headers: clientHeaders, body: new URLSearchParams({ token }) });
+      if (!res.ok) throw new TokenError(res.status, await res.text());
+      const j: any = await res.json();
+      if (typeof j?.active !== "boolean") throw new TokenError(res.status, "introspection answered without `active`");
+      return j as TokenInfo;
+    },
+    /** Ends an install at Joystick: pass its refresh token and every token it has stops working. */
+    async revoke(refreshToken: string): Promise<void> {
+      const res = await fetchImpl(`${API}/api/oauth/revoke`, { method: "POST", headers: clientHeaders, body: new URLSearchParams({ token: refreshToken }) });
+      if (!res.ok) throw new TokenError(res.status, await res.text());
+    },
+  };
+}

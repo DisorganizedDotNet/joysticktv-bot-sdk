@@ -5,7 +5,9 @@ import { CONTROL_HEADER, CONTROL_PATH, controlRoutes } from "../web/control";
 import { chatSafe } from "./safety/safe-text";
 import { openDb } from "../storage/db";
 import { createLogger, type Logger, type LogSink } from "../telemetry/log";
-import { createOAuth, Gateway, REFRESH_EARLY_MS, type Fetch } from "../joystick/client";
+import { Gateway } from "../joystick/gateway";
+import { createOAuth, REFRESH_EARLY_MS, tokenChannel, tokenScope, type Fetch } from "../joystick/oauth";
+import { Outbox, type Outgoing } from "./outbox";
 import { joystickClient } from "../joystick/rest";
 import { createPipeline, HELP_COOLDOWN } from "./pipeline";
 import type { VerbSpec, Verbs } from "./commands";
@@ -13,7 +15,7 @@ import { systemClock, WindowLimiter, type Clock } from "./safety/limits";
 import { builtInSettings, resolveSettings, type SettingsSchema, type SettingsValues } from "./settings";
 import { staticSite } from "../web/static";
 import { liveChange, parseStreamEvent, parseUninstall } from "../joystick/events";
-import { createStore, tokenScope, type Install } from "../storage/store";
+import { createStore, type Install } from "../storage/store";
 import type { BotDefinition, ChannelCtx, Runtime, Sender } from "./types";
 
 /** Identifies this build for clients: the GIT_COMMIT it was built from when that's set, else a random id per start. */
@@ -68,7 +70,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
   const clock = opts.clock ?? systemClock;
   const log: Logger = createLogger(def.info.slug, {}, opts.logSink);
   const db = openDb(config.dbPath, def.schema ?? {}, def.migrationsFolder);
-  const store = createStore(db, clock);
+  const store = createStore(db, clock, tokenChannel);
   const fetchImpl: Fetch = opts.fetch ?? ((url, init) => fetch(url, init));
   const oauth = createOAuth(config, def.scopes, fetchImpl);
 
@@ -80,13 +82,27 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
   for (const k of Object.keys(cooldowns)) groups[k] = "Command cooldowns";
 
   // ---------- sending ----------
+  // One connection per install, each with its own paced queue of outgoing chat.
   const gateways = new Map<number, Gateway>();
+  const outboxes = new Map<Gateway, Outbox>();
   const byChannel = new Map<string, Gateway>();
+  /** A queued message as the gateway action that sends it. */
+  const asAction = (channelId: string, msg: Outgoing) =>
+    msg.kind === "whisper" && msg.to
+      ? { action: "send_whisper", username: msg.to, text: msg.text, channel_id: channelId }
+      : { action: "send_message", text: msg.text, channel_id: channelId };
+  /** Stops a connection and drops what it still had queued. */
+  const stopGateway = (gw: Gateway | undefined) => {
+    if (!gw) return;
+    gw.stop();
+    outboxes.get(gw)?.clear();
+    outboxes.delete(gw);
+  };
   const sender: Sender =
     opts.sender ??
     ((channelId, msg) => {
       const gw = byChannel.get(channelId);
-      if (gw) gw.send(channelId, msg);
+      if (gw) outboxes.get(gw)?.enqueue(channelId, msg);
       // Never log a whisper's text: the control-link whisper carries the channel's secret.
       // Never log the text: it can carry viewer names, viewer text or a control secret.
       else log.warn("send.dropped_no_gateway", "no gateway for channel; dropped a message", { channel: channelId, kind: msg.kind });
@@ -236,7 +252,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     const rows = store.installs.all().filter((i) => i.channelId === channelId);
     if (!rows.length) return;
     for (const i of rows) {
-      gateways.get(i.id)?.stop();
+      stopGateway(gateways.get(i.id));
       gateways.delete(i.id);
       store.installs.remove(i.id);
     }
@@ -270,14 +286,14 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
   }
 
   function startGateway(install: Install) {
-    gateways.get(install.id)?.stop();
-    const gw = new Gateway({
+    stopGateway(gateways.get(install.id));
+    const gw: Gateway = new Gateway({
       install,
       oauth,
-      store,
-      config,
+      saveTokens: (id, tokens) => void store.installs.update(id, tokens),
       tag: def.info.slug,
       log,
+      onConnected: () => outboxes.get(gw)?.resume(),
       onEvent: (ev) => {
         // Joystick sends every channel's events to every one of the bot's connections. Each connection handles only its
         // own channel's, so a message isn't handled once per install, and a channel's replies and whispers always use
@@ -298,6 +314,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       onError: () => pipeline.countGatewayError(),
     });
     gateways.set(install.id, gw);
+    outboxes.set(gw, new Outbox((channelId, msg) => gw.action(asAction(channelId, msg)), config.sendIntervalMs, config.sendQueueMax, log.child({ install: install.id })));
     if (install.channelId) {
       byChannel.set(install.channelId, gw);
       const scope = tokenScope(install.accessToken);
@@ -505,7 +522,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       clearInterval(heartbeatTimer);
       clearInterval(liveTimer);
       liveTimer = undefined;
-      for (const gw of gateways.values()) gw.stop();
+      for (const gw of gateways.values()) stopGateway(gw);
       // Only a server that was started (tests never start one) can be stopped.
       if (app.server) void app.stop().catch(() => {});
     },
@@ -518,7 +535,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       const { drainMs = 3000, exit = (code: number) => process.exit(code) } = o;
       if (shuttingDown) return;
       shuttingDown = true;
-      const waiting = () => [...gateways.values()].reduce((n, gw) => n + gw.waiting, 0);
+      const waiting = () => [...outboxes.values()].reduce((n, box) => n + box.waiting, 0);
       log.info("bot.stopping", `stopping on ${signal}`, { signal, queued: waiting() });
       const until = Date.now() + drainMs;
       while (waiting() > 0 && Date.now() < until) await Bun.sleep(100);
