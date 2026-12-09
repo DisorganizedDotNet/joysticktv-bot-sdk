@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNotNull, lt, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import type { SdkDb } from "./db";
 import { blockedUsers, channelSettings, installs, pendingEvents, seenEvents } from "./schema";
 
@@ -120,16 +120,49 @@ export function createStore(db: SdkDb, clock: Clock, channelOf: (accessToken: st
             .all().length > 0
         );
       },
-      /** Extends the lease of a run that is still going. */
-      renew: (id: string, leaseMs: number) => void db.update(pendingEvents).set({ nextAttemptAt: clock.now() + leaseMs }).where(eq(pendingEvents.id, id)).run(),
-      /** Handled: remove it. False if it was no longer there. */
-      done: (id: string): boolean => db.delete(pendingEvents).where(eq(pendingEvents.id, id)).returning({ id: pendingEvents.id }).all().length > 0,
-      /** The run failed: say why and when the next one may start. */
-      failed: (id: string, error: string, retryInMs: number) =>
-        void db
+      // What follows a run is fenced by which run it was (`run`: the row's `attempts` when that run started). A run
+      // that reports after another run has taken the tip, or after the tip was given up on, changes nothing.
+      /** Extends the hold of a run that is still going. False if that run no longer holds the tip. */
+      renew: (id: string, run: number, leaseMs: number): boolean =>
+        db
+          .update(pendingEvents)
+          .set({ nextAttemptAt: clock.now() + leaseMs })
+          .where(and(eq(pendingEvents.id, id), eq(pendingEvents.attempts, run), ne(pendingEvents.nextAttemptAt, NEVER)))
+          .returning({ id: pendingEvents.id })
+          .all().length > 0,
+      /**
+       * Handled: remove it. With `run`, only if that run still holds the tip. False if nothing was removed.
+       */
+      done: (id: string, run?: number): boolean =>
+        db
+          .delete(pendingEvents)
+          .where(run === undefined ? eq(pendingEvents.id, id) : and(eq(pendingEvents.id, id), eq(pendingEvents.attempts, run), ne(pendingEvents.nextAttemptAt, NEVER)))
+          .returning({ id: pendingEvents.id })
+          .all().length > 0,
+      /** The run failed: say why and when the next one may start. False if that run no longer holds the tip. */
+      failed: (id: string, run: number, error: string, retryInMs: number): boolean =>
+        db
           .update(pendingEvents)
           .set({ nextAttemptAt: clock.now() + retryInMs, lastError: error.slice(0, 300) })
-          .where(eq(pendingEvents.id, id))
+          .where(and(eq(pendingEvents.id, id), eq(pendingEvents.attempts, run), ne(pendingEvents.nextAttemptAt, NEVER)))
+          .returning({ id: pendingEvents.id })
+          .all().length > 0,
+      /**
+       * The run never got as far as the handler (the database couldn't be locked for it): it doesn't count as one of
+       * the tip's runs, and the tip may be started again after `retryInMs`.
+       */
+      unstart: (id: string, run: number, retryInMs: number) =>
+        void db
+          .update(pendingEvents)
+          .set({ attempts: run - 1, nextAttemptAt: clock.now() + retryInMs })
+          .where(and(eq(pendingEvents.id, id), eq(pendingEvents.attempts, run), ne(pendingEvents.nextAttemptAt, NEVER)))
+          .run(),
+      /** Looked at and left for later (an event this bot has no handler for): no run is counted. */
+      postpone: (id: string, note: string, retryInMs: number) =>
+        void db
+          .update(pendingEvents)
+          .set({ nextAttemptAt: clock.now() + retryInMs, lastError: note.slice(0, 300) })
+          .where(and(eq(pendingEvents.id, id), ne(pendingEvents.nextAttemptAt, NEVER)))
           .run(),
       /** Given up on: kept for whoever runs the bot to look at, never run again. */
       abandon: (id: string, error?: string) =>
@@ -144,11 +177,14 @@ export function createStore(db: SdkDb, clock: Clock, channelOf: (accessToken: st
       all: () => db.select().from(pendingEvents).orderBy(asc(pendingEvents.receivedAt)).all(),
       /** A channel the bot was removed from: its unhandled events go with it. Returns how many. */
       removeChannel: (channelId: string): number => db.delete(pendingEvents).where(eq(pendingEvents.channelId, channelId)).returning({ id: pendingEvents.id }).all().length,
-      /** Deletes rows that were given up on more than `olderThanMs` ago (they name a viewer). Returns how many. */
-      pruneAbandoned: (olderThanMs: number): number =>
+      /**
+       * Deletes rows that arrived more than `olderThanMs` ago and will never be handled: given up on, or of a kind
+       * this bot has had no handler for all that time (they name a viewer). Returns how many.
+       */
+      prune: (olderThanMs: number, unhandledNote: string): number =>
         db
           .delete(pendingEvents)
-          .where(and(eq(pendingEvents.nextAttemptAt, NEVER), lt(pendingEvents.receivedAt, clock.now() - olderThanMs)))
+          .where(and(lt(pendingEvents.receivedAt, clock.now() - olderThanMs), or(eq(pendingEvents.nextAttemptAt, NEVER), eq(pendingEvents.lastError, unhandledNote))))
           .returning({ id: pendingEvents.id })
           .all().length,
     },
