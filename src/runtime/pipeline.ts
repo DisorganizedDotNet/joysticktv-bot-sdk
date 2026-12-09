@@ -16,12 +16,16 @@ export const HELP_COOLDOWN = 30;
 /** Longest whisper or chat line the help reply sends at once; longer help goes out in parts. */
 const HELP_CHUNK = 400;
 /**
- * A tip's first run has this long before a retry may pick it up. It only matters after a restart: a tip that was taken
- * in but not finished is tried again once this has passed.
+ * How long a run of a tip's handler holds the tip before anyone else may take it. A sync handler finishes at once; an
+ * async one renews this while it runs. It is also how long a tip waits after the process handling it died.
  */
-export const TIP_FIRST_RUN_MS = 30_000;
+export const TIP_LEASE_MS = 30_000;
 /** How long to wait before each retry of a tip whose handler failed. After the last one the tip is given up on. */
 export const TIP_RETRY_MS = [2_000, 10_000, 60_000, 300_000, 900_000];
+/** An async handler still running after this long stops being protected: its tip may be started again. */
+export const TIP_HANDLER_TIMEOUT_MS = 120_000;
+/** Tips waiting in memory because the database couldn't take them (it was locked). Past this, the oldest is dropped. */
+export const TIP_PARKED_MAX = 1000;
 /** Each mod may run each command at most this often per minute. */
 export const MOD_COMMANDS_PER_MINUTE = 20;
 
@@ -90,55 +94,140 @@ export function createPipeline<S extends SettingsSchema>(
   }
 
   // ---------- tips: taken in before they're handled, and tried again if handling fails ----------
-  /** Tips whose handler is running right now, so the retry pass leaves them alone. */
-  const tipsInFlight = new Set<string>();
+  /** How many times a tip's handler may be started: once, plus the bot's retries. */
+  const maxStarts = 1 + Math.max(0, Math.min(def.tipRetries ?? TIP_RETRY_MS.length, TIP_RETRY_MS.length));
+  /** Async tip handlers running in this process: the timer that keeps each one's lease alive. */
+  const renewing = new Map<string, ReturnType<typeof setInterval>>();
+  /** Tips the database couldn't take in yet. They are tried again every second; they do not survive a restart. */
+  const parked: Tip[] = [];
+  const warned = new Set<string>();
+  const isThenable = (v: unknown): v is PromiseLike<unknown> => !!v && (typeof v === "object" || typeof v === "function") && typeof (v as any).then === "function";
+  const errorText = (e: unknown) => (e instanceof Error ? `${e.name}: ${e.message}` : String(e));
+
+  /** The tip's handler failed for good, or was never allowed another run: say so loudly and keep the row. */
+  function abandonTip(tip: Tip, id: string, starts: number, why?: string) {
+    rt.store.pending.abandon(id, why);
+    stats.tips_abandoned++;
+    metrics.abandoned("tipped");
+    log.error("tip.abandoned", "a tip's handler didn't finish in any of its runs: the tip was NOT counted and is kept in pending_events", { channel: tip.channelId, event_id: id, runs: starts, amount: tip.amount });
+    onError(new Error(`a tip was given up on after ${starts} run(s) of its handler`), { where: "onTip", channelId: tip.channelId });
+  }
 
   /**
-   * Hands a tip to the bot. A handler that doesn't return a promise runs atomically: what it wrote and the chat it
-   * queued are undone if it throws, so running it again is safe. `pendingId` is the tip's row in pending_events (a tip
-   * without an event id has none, and gets one try); `attempt` is how many times it has failed before.
+   * Runs the bot's handler for a tip this process holds (`pendingId` is its row in pending_events; a tip without an
+   * event id has none and gets one try). `start` is which run this is, from 1.
+   *
+   * A handler that doesn't return a promise runs atomically, together with removing the row: what it wrote through
+   * the bot's database and the chat it queued are undone if it throws, so running it again is safe. An async handler
+   * can't be made atomic: it must be safe to run again by itself.
    */
-  function deliverTip(tip: Tip, pendingId: string | undefined, attempt: number) {
+  function deliverTip(tip: Tip, pendingId: string | undefined, start: number, receivedAt?: number) {
     const onTip = def.onTip!;
     const where = "onTip";
     const started = performance.now();
     const timed = () => metrics.handler(where, (performance.now() - started) / 1000);
-    const finished = () => void (pendingId && tipsInFlight.delete(pendingId));
+    const release = () => {
+      if (!pendingId) return;
+      clearInterval(renewing.get(pendingId));
+      renewing.delete(pendingId);
+    };
     const failed = (e: unknown) => {
       timed();
-      finished();
+      release();
       fail(where, tip.channelId)(e);
       if (!pendingId) return;
-      const wait = TIP_RETRY_MS[attempt];
-      const failures = rt.store.pending.failed(pendingId, e instanceof Error ? `${e.name}: ${e.message}` : String(e), wait ?? 0);
-      if (wait !== undefined) return log.warn("tip.retry_scheduled", "a tip's handler failed; it will be tried again", { channel: tip.channelId, event_id: pendingId, failures, retry_in_s: wait / 1000 });
-      // Out of retries. The row stays in pending_events, where whoever runs the bot can find it.
-      stats.tips_abandoned++;
-      metrics.abandoned("tipped");
-      log.error("tip.abandoned", "a tip's handler failed every attempt: the tip was NOT counted and is kept in pending_events", { channel: tip.channelId, event_id: pendingId, failures, amount: tip.amount });
-      onError(new Error(`a tip was given up on after ${failures} failed attempts`), { where, channelId: tip.channelId });
+      const wait = TIP_RETRY_MS[start - 1];
+      if (start >= maxStarts || wait === undefined) return abandonTip(tip, pendingId, start, errorText(e));
+      rt.store.pending.failed(pendingId, errorText(e), wait);
+      log.warn("tip.retry_scheduled", "a tip's handler failed; it will be run again", {
+        channel: tip.channelId,
+        event_id: pendingId,
+        runs: start,
+        retry_in_s: wait / 1000,
+        // The usual cause of this one: the handler wrote through a second connection while this one held the database.
+        ...(/database is locked|SQLITE_BUSY/i.test(errorText(e)) ? { hint: "onTip runs inside the bot's database transaction: write through bot.db, not another connection" } : {}),
+      });
     };
-    if (pendingId) tipsInFlight.add(pendingId);
+    const forHandler: Tip = { ...tip, attempt: start, ...(receivedAt === undefined ? {} : { receivedAt }) };
     try {
-      const r = withSpan("bot.handler", { "bot.handler": where, "joystick.channel.id": tip.channelId, ...(attempt ? { "bot.handler.attempt": attempt + 1 } : {}) }, () => {
+      const r = withSpan("bot.handler", { "bot.handler": where, "joystick.channel.id": tip.channelId, ...(start > 1 ? { "bot.handler.run": start } : {}) }, () => {
         let out: unknown;
         atomic(() => {
-          out = onTip(rt.channel(tip.channelId), tip);
-          // Done in the same transaction as the handler's own writes: counted and cleared together, or neither.
-          if (!(out instanceof Promise) && pendingId) rt.store.pending.done(pendingId);
+          out = onTip(rt.channel(tip.channelId), forHandler);
+          if (isThenable(out) || !pendingId) return;
+          // Removed in the same transaction as the handler's own writes: counted and cleared together, or neither.
+          // The row must still be there: this process holds it, so if it's gone something else finished the tip, and
+          // what the handler just wrote must not stand.
+          if (!rt.store.pending.done(pendingId)) throw new Error("the tip was already finished elsewhere; this run is undone");
         });
-        return out as void | Promise<void>;
+        // Anything with a `then` is waited for, not only a native Promise.
+        return isThenable(out) ? Promise.resolve(out).then(() => undefined) : undefined;
       });
       if (r instanceof Promise) {
-        // An async handler can't be made atomic (other events run while it waits), so it must be safe to run again.
-        track(r.then(() => (timed(), pendingId && rt.store.pending.done(pendingId), finished()), failed));
+        if (pendingId) {
+          // Keep hold of the tip while the handler runs, but not for ever: a handler that never settles stops being
+          // protected, and its tip is started again by whoever finds it.
+          const id = pendingId;
+          const deadline = Date.now() + TIP_HANDLER_TIMEOUT_MS;
+          renewing.set(
+            id,
+            setInterval(() => {
+              if (Date.now() > deadline) {
+                release();
+                return log.warn("tip.handler_slow", "a tip's handler is still running after the time limit: the tip may be started again", { channel: tip.channelId, event_id: id, run: start });
+              }
+              try {
+                rt.store.pending.renew(id, TIP_LEASE_MS);
+              } catch {
+                // The database was busy: the next renewal, or the lease running out, settles it.
+              }
+            }, TIP_LEASE_MS / 3),
+          );
+        }
+        track(
+          r.then(() => {
+            timed();
+            release();
+            if (pendingId) rt.store.pending.done(pendingId);
+          }, failed),
+        );
       } else {
         timed();
-        finished();
       }
     } catch (e) {
       failed(e);
     }
+  }
+
+  /**
+   * Takes a tip the bot will handle into the database and runs its handler. If the database can't take it (locked for
+   * longer than its timeout), the tip waits in memory and is tried again every second. False for a duplicate.
+   */
+  function takeInTip(tip: Tip, countAsNew = true): boolean {
+    const id = tip.eventId!;
+    let fresh: boolean;
+    try {
+      fresh = rt.store.pending.accept(id, "tipped", tip.channelId, tip as unknown as Record<string, unknown>, TIP_LEASE_MS);
+    } catch (e) {
+      if (!parked.some((t) => t.eventId === id)) {
+        parked.push(tip);
+        if (parked.length > TIP_PARKED_MAX) {
+          const lost = parked.shift()!;
+          log.error("tip.lost", "too many tips are waiting for the database: the oldest was dropped and NOT counted", { channel: lost.channelId, event_id: lost.eventId, amount: lost.amount });
+          onError(new Error("a tip was dropped because the database stayed unavailable"), { where: "tip", channelId: lost.channelId });
+        }
+        log.error("tip.intake_failed", "a tip couldn't be stored: it is held in memory and tried again every second, and is lost if the bot stops first", { channel: tip.channelId, event_id: id, amount: tip.amount }, e);
+        onError(e, { where: "tip", channelId: tip.channelId });
+      }
+      return true; // not a duplicate: it is waiting
+    }
+    if (!fresh) return false;
+    if (countAsNew) {
+      metrics.event("tipped");
+      stats.tips++;
+    }
+    deliverTip(tip, id, 1);
+    return true;
   }
 
   function controlLink(chat: Chat) {
@@ -391,10 +480,13 @@ export function createPipeline<S extends SettingsSchema>(
         const blocked = !tip.test && rt.store.blocks.has(tip.channelId, tip.username);
         const forBot: Tip = blocked ? { ...tip, blocked } : tip;
         const deliver = !tip.test && !!def.onTip && (!blocked || !!def.receiveBlockedTips);
-        // A tip the bot will handle is stored as pending in the same step that records its id, so from here on it is
+        // A tip the bot will handle is stored as pending in the same step that records its id, so from then on it is
         // either handled or still waiting: never lost between the two.
-        const fresh = deliver && tip.eventId ? rt.store.pending.accept(tip.eventId, "tipped", tip.channelId, forBot as unknown as Record<string, unknown>, TIP_FIRST_RUN_MS) : rt.store.seen(tip.eventId);
-        if (!fresh) return void (stats.tips_dup++, metrics.duplicate("tipped"));
+        if (deliver && tip.eventId) {
+          if (!takeInTip(forBot)) (stats.tips_dup++, metrics.duplicate("tipped"));
+          return;
+        }
+        if (!rt.store.seen(tip.eventId)) return void (stats.tips_dup++, metrics.duplicate("tipped"));
         metrics.event("tipped");
         // A test tip moved no tokens: it never counts, it only reaches bots that show it (onTestTip).
         if (tip.test) {
@@ -404,7 +496,8 @@ export function createPipeline<S extends SettingsSchema>(
           return;
         }
         stats.tips++;
-        if (deliver) deliverTip(forBot, tip.eventId, 0);
+        // No event id: it can't be tracked, so it gets one try.
+        if (deliver) deliverTip(forBot, undefined, 1);
         return;
       }
       const chat = parseChat(ev);
@@ -452,20 +545,44 @@ export function createPipeline<S extends SettingsSchema>(
       metrics.event("unknown");
     },
     /**
-     * Tries again the tips whose handler failed earlier (or never finished, before a restart) and whose wait is over.
-     * A running bot calls this every second.
+     * Stores the tips that were waiting for the database, and runs again the tips whose handler failed earlier (or
+     * never finished, because the process handling them died) and whose wait is over. A running bot calls this every
+     * second. Safe to run in several processes on one database: each tip is taken by one of them.
      */
     retryPending() {
-      for (const row of rt.store.pending.due(TIP_RETRY_MS.length + 1)) {
-        if (tipsInFlight.has(row.id)) continue;
+      for (const tip of parked.splice(0)) takeInTip(tip);
+      for (const row of rt.store.pending.due()) {
+        const tip = row.payload as unknown as Tip;
         if (row.type !== "tipped" || !def.onTip) {
+          // Not this bot's to handle as it is built now. Kept, looked at again in an hour, and said once.
+          rt.store.pending.failed(row.id, "no handler for this event", 3_600_000);
+          if (!warned.has(row.type)) (warned.add(row.type), log.warn("pending.unhandled", "stored events have no handler in this bot; they are kept", { type: row.type.slice(0, 40) }));
+          continue;
+        }
+        if (row.attempts >= maxStarts) {
+          // Its last allowed run started and never reported back (the process died, or the handler never settled).
+          abandonTip(tip, row.id, row.attempts, row.lastError ?? "its last run never finished");
+          continue;
+        }
+        // The streamer may have blocked the viewer since the tip arrived: the same rule as for a new tip.
+        if (!tip.blocked && !def.receiveBlockedTips && rt.store.blocks.has(tip.channelId, tip.username)) {
           rt.store.pending.done(row.id);
           continue;
         }
+        if (!rt.store.pending.claim(row, TIP_LEASE_MS)) continue; // another process, or another pass, took it
         stats.tips_retried++;
         metrics.retried("tipped");
-        deliverTip(row.payload as unknown as Tip, row.id, row.attempts);
+        deliverTip(tip, row.id, row.attempts + 1, row.receivedAt);
       }
+    },
+    /** Tips held in memory because the database couldn't store them yet. */
+    get parked() {
+      return parked.length;
+    },
+    /** Stops keeping tips' leases alive (the bot is stopping; what is unfinished is picked up at the next start). */
+    close() {
+      for (const timer of renewing.values()) clearInterval(timer);
+      renewing.clear();
     },
     /** Settles when every handler that is running now has finished (a shutdown waits on this, up to a limit). */
     idle: () => Promise.allSettled([...running]).then(() => undefined),

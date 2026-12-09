@@ -173,6 +173,12 @@ export type BotDefinition<S extends SettingsSchema, V extends Verbs = Verbs> = {
    */
   onLiveStatus?(ctx: ChannelCtx<S>, live: boolean): void;
   /**
+   * How many more times `onTip` may be run for a tip after a run that failed or never finished: 5 by default (after 2
+   * seconds, 10 seconds, 1 minute, 5 minutes and 15 minutes), at most 5. Set 0 for a handler that must never be run
+   * twice for one tip: a tip whose only run fails is then reported (`tip.abandoned`) and kept, not retried.
+   */
+  tipRetries?: number;
+  /**
    * Also deliver tips from blocked viewers, marked `tip.blocked`, for bots that must count every purchase
    * (e.g. a limited item's stock). Such a bot must not name or thank a blocked tipper.
    */

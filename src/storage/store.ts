@@ -12,6 +12,8 @@ export const newSecret = () => Buffer.from(crypto.getRandomValues(new Uint8Array
 const userKey = (u: string) => u.trim().toLowerCase();
 
 const SEEN_KEEP_MS = 7 * 86_400_000;
+/** The `nextAttemptAt` of a pending row that will never be run again. */
+export const NEVER = Number.MAX_SAFE_INTEGER;
 
 /**
  * `channelOf` reads the channel an access token belongs to. The store doesn't know how tokens are made: whoever creates
@@ -82,43 +84,73 @@ export function createStore(db: SdkDb, clock: Clock, channelOf: (accessToken: st
 
     /**
      * Events that must not be lost (tips): written before the handler runs, removed when it has finished.
+     *
+     * A row is always owned by at most one runner. `nextAttemptAt` is the time before which nobody else may touch it:
+     * while a handler runs it is a lease held by that runner, after a failure it is the wait before the next try.
+     * `attempts` counts how many times a handler run has started, so a run that never reports back (a crash, a hang)
+     * still counts.
      */
     pending: {
       /**
-       * Takes an event in: records its id as seen and stores it as pending, together or not at all. False if the id
-       * was seen before (nothing is stored). `leaseMs` is how long the first run has before a retry may pick it up.
+       * Takes an event in: records its id as seen and stores it as pending with its first run started and leased to
+       * the caller, together or not at all. False if the id was seen before (nothing is stored).
        */
       accept(id: string, type: string, channelId: string, payload: Record<string, unknown>, leaseMs: number): boolean {
         const now = clock.now();
-        return db.transaction((tx) => {
-          const fresh = tx.insert(seenEvents).values({ id, at: now }).onConflictDoNothing().returning({ id: seenEvents.id }).all().length > 0;
-          if (fresh) tx.insert(pendingEvents).values({ id, type, channelId, payload, receivedAt: now, nextAttemptAt: now + leaseMs }).run();
-          return fresh;
-        });
+        return db.transaction(
+          (tx) => {
+            const fresh = tx.insert(seenEvents).values({ id, at: now }).onConflictDoNothing().returning({ id: seenEvents.id }).all().length > 0;
+            if (fresh) tx.insert(pendingEvents).values({ id, type, channelId, payload, receivedAt: now, attempts: 1, nextAttemptAt: now + leaseMs }).run();
+            return fresh;
+          },
+          { behavior: "immediate" },
+        );
       },
-      /** Handled: remove it. */
-      done: (id: string) => void db.delete(pendingEvents).where(eq(pendingEvents.id, id)).run(),
-      /** The handler failed: count it and say when to try again. Returns how many times it has failed now. */
-      failed(id: string, error: string, retryInMs: number): number {
-        const row = db
+      /**
+       * Takes a due row for another run. It succeeds for exactly one caller: the row must still be exactly as the
+       * caller read it, so a second process (or a second pass) that read the same row loses.
+       */
+      claim(row: { id: string; attempts: number; nextAttemptAt: number }, leaseMs: number): boolean {
+        return (
+          db
+            .update(pendingEvents)
+            .set({ attempts: row.attempts + 1, nextAttemptAt: clock.now() + leaseMs })
+            .where(and(eq(pendingEvents.id, row.id), eq(pendingEvents.attempts, row.attempts), eq(pendingEvents.nextAttemptAt, row.nextAttemptAt)))
+            .returning({ id: pendingEvents.id })
+            .all().length > 0
+        );
+      },
+      /** Extends the lease of a run that is still going. */
+      renew: (id: string, leaseMs: number) => void db.update(pendingEvents).set({ nextAttemptAt: clock.now() + leaseMs }).where(eq(pendingEvents.id, id)).run(),
+      /** Handled: remove it. False if it was no longer there. */
+      done: (id: string): boolean => db.delete(pendingEvents).where(eq(pendingEvents.id, id)).returning({ id: pendingEvents.id }).all().length > 0,
+      /** The run failed: say why and when the next one may start. */
+      failed: (id: string, error: string, retryInMs: number) =>
+        void db
           .update(pendingEvents)
-          .set({ attempts: sql`${pendingEvents.attempts} + 1`, nextAttemptAt: clock.now() + retryInMs, lastError: error.slice(0, 300) })
+          .set({ nextAttemptAt: clock.now() + retryInMs, lastError: error.slice(0, 300) })
           .where(eq(pendingEvents.id, id))
-          .returning({ attempts: pendingEvents.attempts })
-          .get();
-        return row?.attempts ?? 0;
-      },
-      /** Events whose next attempt is due and that haven't failed `maxAttempts` times, oldest first. */
-      due: (maxAttempts: number, limit = 50) =>
-        db
-          .select()
-          .from(pendingEvents)
-          .where(and(lte(pendingEvents.nextAttemptAt, clock.now()), lt(pendingEvents.attempts, maxAttempts)))
-          .orderBy(asc(pendingEvents.receivedAt))
-          .limit(limit)
-          .all(),
-      /** Everything still waiting, including what was given up on (for an operator to look at). */
+          .run(),
+      /** Given up on: kept for whoever runs the bot to look at, never run again. */
+      abandon: (id: string, error?: string) =>
+        void db
+          .update(pendingEvents)
+          .set({ nextAttemptAt: NEVER, ...(error === undefined ? {} : { lastError: error.slice(0, 300) }) })
+          .where(eq(pendingEvents.id, id))
+          .run(),
+      /** Rows nobody holds right now and whose wait is over, longest-waiting first. */
+      due: (limit = 50) => db.select().from(pendingEvents).where(lte(pendingEvents.nextAttemptAt, clock.now())).orderBy(asc(pendingEvents.nextAttemptAt)).limit(limit).all(),
+      /** Everything still stored, including what was given up on. */
       all: () => db.select().from(pendingEvents).orderBy(asc(pendingEvents.receivedAt)).all(),
+      /** A channel the bot was removed from: its unhandled events go with it. Returns how many. */
+      removeChannel: (channelId: string): number => db.delete(pendingEvents).where(eq(pendingEvents.channelId, channelId)).returning({ id: pendingEvents.id }).all().length,
+      /** Deletes rows that were given up on more than `olderThanMs` ago (they name a viewer). Returns how many. */
+      pruneAbandoned: (olderThanMs: number): number =>
+        db
+          .delete(pendingEvents)
+          .where(and(eq(pendingEvents.nextAttemptAt, NEVER), lt(pendingEvents.receivedAt, clock.now() - olderThanMs)))
+          .returning({ id: pendingEvents.id })
+          .all().length,
     },
 
     /** Deletes event ids older than a week (also run hourly by the bot, so a quiet bot forgets them too). */

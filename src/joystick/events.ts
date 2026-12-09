@@ -18,6 +18,13 @@ export type Tip = {
   blocked?: boolean;
   /** Joystick's test tip (`data.is_test`), which a streamer sends to try their setup: no tokens moved. Only `onTestTip` sees these. */
   test?: true;
+  /**
+   * Which run of the handler this is for this tip, from 1. Above 1, an earlier run failed (or never finished): what it
+   * did outside the bot's database, such as a whisper or a change kept only in memory, may already have happened.
+   */
+  attempt?: number;
+  /** When the tip arrived (ms), on a run after the first. */
+  receivedAt?: number;
 };
 /**
  * A chat message. `eventId` is the message's id: pass it to the moderation calls (delete, mute, ban).
@@ -36,6 +43,9 @@ export type Chat = {
 };
 /** A viewer edited a message they already sent (`eventId` is the original message's id). Never runs a command. */
 export type ChatEdit = Chat & { previousText?: string; editCount?: number };
+
+/** An event's id as text (Joystick sends a UUID; anything else is made text so it compares the same everywhere). */
+const eventId = (ev: any): string | undefined => (ev?.id == null || ev.id === "" ? undefined : String(ev.id));
 
 const parseJson = (s: unknown): any => {
   if (typeof s !== "string") return s && typeof s === "object" ? s : {};
@@ -76,7 +86,7 @@ export function parseTip(ev: any): Tip | null {
   const raw = [data.tip_menu_item, data.message, data.note, data.comment, data.tip_message].find((v) => typeof v === "string" && v.trim());
   const fromTextMessage = typeof ev.text === "string" ? ev.text.match(/tipped\s+\d+\s+tokens?\s*[:\-–]\s*(.+)$/i)?.[1] : undefined;
   const message = raw?.trim() || fromTextMessage?.trim() || undefined;
-  const tip: Tip = { eventId: ev.id ?? undefined, channelId: String(channelId), username: String(username), amount, message };
+  const tip: Tip = { eventId: eventId(ev), channelId: String(channelId), username: String(username), amount, message };
   return data.is_test === true ? { ...tip, test: true } : tip;
 }
 
@@ -101,7 +111,7 @@ function chatFromV2(ev: any): Chat | null {
   const streamerName = streamer?.username ? String(streamer.username).toLowerCase() : "";
   const isStreamer = badges.includes("streamer") || streamerName === String(author.username).toLowerCase();
   return {
-    eventId: ev.id ?? undefined,
+    eventId: eventId(ev),
     channelId: String(ev.channel_id),
     username: String(author.username),
     text,
@@ -122,7 +132,7 @@ export function parseChat(ev: any): Chat | null {
     const a = ev.author;
     const isStreamer = !!a.isStreamer;
     return {
-      eventId: ev.id ?? undefined,
+      eventId: eventId(ev),
       channelId: String(ev.channelId ?? ev.channel_id),
       username: String(a.username),
       text: ev.text,
@@ -154,7 +164,7 @@ export function parseChatEdit(ev: any): ChatEdit | null {
 /** `uninstalled`: the streamer removed the bot. Not in Joystick's docs; seen in real events. */
 export function parseUninstall(ev: any): { eventId?: string; channelId: string } | null {
   if (ev?.type !== "uninstalled" || ev.channel_id == null) return null;
-  return { eventId: ev.id ?? undefined, channelId: String(ev.channel_id) };
+  return { eventId: eventId(ev), channelId: String(ev.channel_id) };
 }
 
 // ---------- Presence and other stream events ----------
@@ -170,7 +180,7 @@ export function parsePresence(ev: any): Presence | null {
   const username = data?.username ?? data?.who ?? ev.username;
   const channelId = ev.channel_id ?? ev.channelId;
   if (!username || !channelId) return null;
-  return { eventId: ev.id ?? undefined, channelId: String(channelId), username: String(username), joined: type === "enter_stream" };
+  return { eventId: eventId(ev), channelId: String(channelId), username: String(username), joined: type === "enter_stream" };
 }
 
 /**
@@ -243,5 +253,5 @@ export function parseStreamEvent(ev: any): StreamEvent | null {
   const data = (legacy ? parseJson(ev.metadata) : ev.data) ?? {};
   const fromText = typeof ev.text === "string" && /^(followed|subscribed|gifted_subscriptions)$/.test(type) ? ev.text.split(/\s+/)[0] : undefined;
   const username = data.who ?? data.username ?? data.by_user ?? data.follower ?? data.subscriber ?? fromText;
-  return { type, eventId: ev.id ?? undefined, channelId: String(channelId), username: username ? String(username) : undefined, data, text: ev.text };
+  return { type, eventId: eventId(ev), channelId: String(channelId), username: username ? String(username) : undefined, data, text: ev.text };
 }
