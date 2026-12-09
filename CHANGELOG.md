@@ -45,3 +45,11 @@ After a third review, of those fixes:
   at the first sign of a locked database, not after waiting on every row. A tip that can't be stored for another
   reason doesn't hold up the ones behind it; a repeat of a tip already given up on is a duplicate. Tips held in
   memory for a removed channel are dropped first. A log sink that returns a rejecting promise can't end the process.
+- Joystick not vouching for a refresh token (token introspection, which its docs only show for access tokens) is
+  never by itself a reason to give an install up: while the access token works nothing is presented, and once it
+  is dead Joystick's own answer to the refresh decides.
+- A failed refresh is followed by a growing wait (15 seconds to 5 minutes) and is dealt with once however many
+  callers shared it. A stopped connection starts no refresh; a connection waiting on a refresh to start doesn't
+  start after a stop.
+- `HOST=localhost` listens on 127.0.0.1, and the start line says where the bot listens. A database readable by its
+  group only no longer warns. A `clientIp` that doesn't return text is pointed out once.

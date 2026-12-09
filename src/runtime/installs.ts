@@ -50,6 +50,8 @@ export function createInstalls(o: InstallsOptions) {
   };
 
   const refreshing = new Map<number, Promise<string>>();
+  /** Goes up every time everything is stopped, so a start that was waiting on something knows not to go ahead. */
+  let epoch = 0;
   /** A channel's access token. A running gateway owns its install's refreshes; without one, refresh here (once at a time). */
   async function token(channelId: string, force: boolean): Promise<string> {
     const gw = byChannel.get(channelId);
@@ -113,11 +115,17 @@ export function createInstalls(o: InstallsOptions) {
     // from the row as it is then.
     const refresh = refreshing.get(install.id);
     if (refresh) {
+      const asked = epoch;
       void refresh
         .catch(() => {})
         .then(() => {
-          const row = store.installs.all().find((i) => i.id === install.id);
-          if (row) start(row);
+          if (asked !== epoch) return; // everything was stopped meanwhile: nothing starts behind a stop
+          try {
+            const row = store.installs.all().find((i) => i.id === install.id);
+            if (row) start(row);
+          } catch (e) {
+            log.error("install.start_failed", "couldn't start an install's connection after its token refresh", { install: install.id }, e);
+          }
         });
       return;
     }
@@ -208,6 +216,7 @@ export function createInstalls(o: InstallsOptions) {
       return n;
     },
     stopAll() {
+      epoch++;
       for (const gw of gateways.values()) stopGateway(gw);
     },
     /**

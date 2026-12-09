@@ -40,6 +40,14 @@ export type GatewayOptions = {
   onRefresh?: (result: "ok" | "revoked" | "failed") => void;
 };
 
+/** How long after a failed refresh the next one waits: this long, doubling with every failure in a row, up to the limit. */
+export const REFRESH_RETRY_MS = 15_000;
+export const REFRESH_RETRY_MAX_MS = 5 * 60_000;
+/** While a refresh token stands refused, how often Joystick is asked whether the access token still works. */
+const ACCESS_CHECK_EVERY_MS = 30_000;
+/** Not an answer from Joystick: this side is holding back (a refresh failed a moment ago, or isn't safe to make yet). */
+export class RefreshHeld extends Error {}
+
 export class Gateway {
   private ws?: WebSocket;
   /** True once Joystick confirms the subscription on the current socket; sends wait until then. */
@@ -71,6 +79,14 @@ export class Gateway {
    * presented again it is asked whether that token is still good: presenting a spent one revokes the whole install.
    */
   private refreshUncertain = false;
+  /** After a failed refresh, none is tried before this time: a growing wait, so a failing Joystick isn't hammered. */
+  private refreshRetryAt = 0;
+  private refreshFailures = 0;
+  private heldSaid = false;
+  /** When Joystick last said the access token works (so it isn't asked again on every call). */
+  private accessSeenAliveAt = 0;
+  /** One failed refresh is dealt with once, however many callers were waiting on it. */
+  private handled = new WeakMap<object, Promise<boolean>>();
 
   /** Calls one of the owner's callbacks. A callback that throws is logged; it never breaks the connection's own work. */
   private tell(what: string, fn: () => void) {
@@ -172,25 +188,42 @@ export class Gateway {
    * backup); a 401 or a 4401 alone can be Joystick having a bad minute. Removing an install hides a channel's data and
    * kills its control link, so it takes both.
    */
-  private async refreshFailed(e: unknown): Promise<boolean> {
+  private refreshFailed(e: unknown, refusedByGateway = false): Promise<boolean> {
+    if (!e || typeof e !== "object") return this.handleRefreshFailure(e, refusedByGateway);
+    let outcome = this.handled.get(e);
+    if (!outcome) this.handled.set(e, (outcome = this.handleRefreshFailure(e, refusedByGateway)));
+    return outcome;
+  }
+  private async handleRefreshFailure(e: unknown, refusedByGateway: boolean): Promise<boolean> {
     // A gateway stopped meanwhile (e.g. replaced by a reinstall) must not revoke or touch the new install.
     if (this.stopped) return true;
+    // Nothing was asked of Joystick: this side is waiting before it tries again. Already said when the wait began.
+    if (e instanceof RefreshHeld) return false;
     if (!(e instanceof TokenError && e.isRevoked)) {
       // Joystick may have completed the refresh without the answer arriving (a timeout, a dropped connection, a 5xx).
       // The token just presented may then be spent, so it must not simply be presented again.
       if (!(e instanceof TokenError) || e.status >= 500) this.refreshUncertain = true;
+      const wait = Math.min(REFRESH_RETRY_MAX_MS, REFRESH_RETRY_MS * 2 ** this.refreshFailures++);
+      this.refreshRetryAt = Date.now() + wait;
       this.tell("onRefresh", () => this.o.onRefresh?.("failed"));
-      this.log.error("gateway.token_refresh_failed", "token refresh failed", {}, e);
+      this.log.error("gateway.token_refresh_failed", "token refresh failed", { retry_in_s: Math.round(wait / 1000) }, e);
       return false;
     }
     const first = !this.refreshRejected;
     this.refreshRejected = true;
+    if (!first && !refusedByGateway && Date.now() - this.accessSeenAliveAt < ACCESS_CHECK_EVERY_MS) {
+      // Joystick said a moment ago that the access token works. It isn't asked again on every failed REST call. (A
+      // socket closed as unauthorized always asks: those come one reconnect apart.)
+      this.tell("onRefresh", () => this.o.onRefresh?.("failed"));
+      return false;
+    }
     let accessTokenWorks: boolean | null = null;
     try {
       accessTokenWorks = (await this.o.oauth.introspect(this.install.accessToken)).active;
     } catch {
       // Couldn't ask: not known either way.
     }
+    if (accessTokenWorks) this.accessSeenAliveAt = Date.now();
     if (this.stopped) return true;
     if (accessTokenWorks === false) {
       try {
@@ -262,24 +295,47 @@ export class Gateway {
   /** Refreshes the token when due. Concurrent callers share one refresh, so a refresh token is never used twice. */
   private ensureFresh(force = false): Promise<void> {
     if (!force && this.install.expiresAt - Date.now() > REFRESH_EARLY_MS) return Promise.resolve();
+    if (this.refreshing) return this.refreshing;
+    // A stopped connection starts no refresh: nothing would be left to store its answer (the database may be closed).
+    if (this.stopped) return Promise.reject(new RefreshHeld("the connection was stopped"));
     if (this.refreshRejected) {
       // Never presented again. Asked for because the token is merely due: carry on with the one there is. Asked for
       // because Joystick refused the access token: there is nothing to refresh with; the caller decides what that
       // means (through `refreshFailed`, which asks Joystick).
       return force ? Promise.reject(new TokenError(400, '{"error":"invalid_grant"}')) : Promise.resolve();
     }
-    this.refreshing ??= this.refreshNow().finally(() => (this.refreshing = undefined));
+    // A refresh failed a moment ago: not again yet. A token that is merely due is used as it is meanwhile.
+    if (Date.now() < this.refreshRetryAt) return force ? Promise.reject(new RefreshHeld("a token refresh failed a moment ago; it is not tried again yet")) : Promise.resolve();
+    this.refreshing = this.refreshNow().finally(() => (this.refreshing = undefined));
     return this.refreshing;
   }
 
   private async refreshNow() {
     if (this.refreshUncertain) {
-      // Throws if Joystick can't be asked (try again later). If the token is spent, the refresh did go through and its
-      // answer was lost: the same outcome as a refused token, handled the same way.
-      if (!(await this.o.oauth.introspect(this.install.refreshToken)).active) throw new TokenError(400, '{"error":"invalid_grant"}');
+      // Both questions throw if Joystick can't be asked (try again later).
+      if (!(await this.o.oauth.introspect(this.install.refreshToken)).active) {
+        // Joystick doesn't vouch for the refresh token. The refresh may have gone through with its answer lost; or
+        // Joystick may simply not answer this question for refresh tokens (its docs only show it for access tokens).
+        // So it is no proof of anything, and never by itself a reason to give the install up. While the access token
+        // still works, wait: presenting a spent refresh token would revoke that too.
+        if ((await this.o.oauth.introspect(this.install.accessToken)).active) {
+          this.accessSeenAliveAt = Date.now();
+          this.refreshRetryAt = Date.now() + REFRESH_RETRY_MAX_MS;
+          if (!this.heldSaid)
+            this.log.warn("gateway.refresh_held", "an earlier token refresh got no answer and Joystick doesn't confirm the refresh token is unused: it is not presented again while the access token still works", {
+              access_token_expires_in_s: Math.round((this.install.expiresAt - Date.now()) / 1000),
+            });
+          this.heldSaid = true;
+          throw new RefreshHeld("waiting to present a refresh token that may already be used");
+        }
+        // The access token is dead: there is nothing left to lose, and Joystick's own answer to the refresh decides.
+      }
       this.refreshUncertain = false;
     }
     const t = await this.o.oauth.refresh(this.install.refreshToken);
+    this.refreshFailures = 0;
+    this.refreshRetryAt = 0;
+    this.heldSaid = false;
     const tokens = { accessToken: t.accessToken, refreshToken: t.refreshToken, expiresAt: t.expiresAt };
     // Joystick has retired the token just presented: these are the only tokens that work now. They are kept and
     // stored even if this connection was stopped while Joystick was answering (a shutdown, a reinstall); `saveTokens`
@@ -389,7 +445,7 @@ export class Gateway {
         await this.ensureFresh(true);
       } catch (err) {
         // Revoked (Joystick confirmed it): tokens deleted, stop for good. Otherwise reconnect and try again.
-        if (await this.refreshFailed(err)) return;
+        if (await this.refreshFailed(err, true)) return;
       }
       if (this.stopped) return;
     }
