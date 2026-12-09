@@ -62,7 +62,7 @@ export function createInstalls(o: InstallsOptions) {
       p = oauth
         .refresh(install.refreshToken)
         .then((t) => {
-          store.installs.update(install.id, { accessToken: t.accessToken, refreshToken: t.refreshToken, expiresAt: t.expiresAt });
+          store.installs.rotate(install.id, { accessToken: t.accessToken, refreshToken: t.refreshToken, expiresAt: t.expiresAt }, install.refreshToken);
           const scope = t.scope ?? tokenScope(t.accessToken);
           if (scope) store.channels.setScope(channelId, scope);
           return t.accessToken;
@@ -112,7 +112,7 @@ export function createInstalls(o: InstallsOptions) {
     const gw: Gateway = new Gateway({
       install,
       oauth,
-      saveTokens: (id, tokens) => void store.installs.update(id, tokens),
+      saveTokens: (id, tokens, used) => void store.installs.rotate(id, tokens, used),
       tag: o.tag,
       log,
       onConnected: () => outboxes.get(gw)?.resume(),
@@ -128,6 +128,7 @@ export function createInstalls(o: InstallsOptions) {
         // Streamer revoked access: forget their tokens, as a privacy policy will promise.
         store.installs.remove(install.id);
         gateways.delete(install.id);
+        outboxes.get(gw)?.clear();
         outboxes.delete(gw);
         for (const [ch, g] of byChannel) if (g === gw) (byChannel.delete(ch), o.onClosed(ch));
         log.info("install.revoked", "access revoked; tokens deleted", { install: install.id, channel: install.channelId ?? undefined });
