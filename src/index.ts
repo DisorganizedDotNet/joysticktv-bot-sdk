@@ -2,7 +2,7 @@ export { createJoystickApi, JoystickApiError, type HttpMethod, type JoystickApi 
 export { createOAuth, TokenError, tokenChannel, tokenScope, type Fetch, type OAuth, type OAuthConfig, type TokenInfo, type Tokens } from "./joystick/oauth";
 export { Gateway, type GatewayInstall, type GatewayOptions } from "./joystick/gateway";
 export { joystickClient, type Identity, type Installation, type JoystickClient, type MilestoneInput, type Page, type Paginated, type Stream, type StreamUpdate, type TipGoalInput, type TipMenuInput, type TipMenuItemInput } from "./joystick/rest";
-export { createBot, type Bot, type BotOptions } from "./runtime/bot";
+export { createBot, type Bot, type BotOptions } from "./create-bot";
 export { loadConfig, num, type BotConfig } from "./runtime/config";
 export { eventData, isStreamEnd, isStreamStart, liveChange, parseChat, parseChatEdit, parsePresence, parseStreamEvent, parseTip, parseUninstall, type Chat, type ChatEdit, type Presence, type Roles, type StreamEvent, type StreamEventData, type Tip } from "./joystick/events";
 export { safeText, streamerText, asUsername, usernameShaped, hasLink, ViewerInput, chatSafe } from "./runtime/safety/safe-text";
