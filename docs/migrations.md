@@ -37,14 +37,18 @@ A tip is written to `pending_events` before your `onTip` runs and removed when i
   another connection to the same file fails ("database is locked"), and so does a handler that issues its own raw
   `BEGIN`.
 - **If `onTip` is async**, it can't be made atomic. Write it so that running it twice for one tip does no harm. That
-  can happen after a failure, after a restart, or when one run takes longer than two minutes (the SDK logs
-  `tip.late_result` when a run reports after another has taken over).
+  can happen after a failure, after a restart, when one run takes longer than two minutes, or when a run couldn't
+  renew its hold on the tip for 30 seconds (the database was locked or the process stalled) and another copy of the
+  bot took it. The SDK logs `tip.late_result` when a run reports after another has taken over.
 - **What a second run can't undo:** anything outside the bot's database and its chat queue, such as a whisper already
   sent or a value changed only in memory. `tip.attempt` is 1 on the first run and higher on a later one, so a handler
   can skip what must not be repeated. `tip.receivedAt` says when the tip arrived.
 - **A tip whose handler fails** is run again after 2 seconds, 10 seconds, 1 minute, 5 minutes and 15 minutes. After
   that the SDK logs `tip.abandoned` with the event id and amount, calls `onError`, and keeps the row for 30 days.
-  `tipRetries: 0` on the bot definition is for a handler that must never run twice for one tip.
+  `tipRetries: 0` on the bot definition is for a handler that must never run twice for one tip. A run is counted
+  before it starts, so the price of "never twice" is that a tip whose only run may have started and then never
+  reported back (the process stopped at that moment) is given up on, not run again: it is logged and kept, not
+  counted.
 - **A handler that never finishes** holds its tip for two minutes, then the tip is started again; every start counts
   towards the limit.
 - **Several copies of a bot on one database** (during an overlapping restart, or by mistake) each take different tips:

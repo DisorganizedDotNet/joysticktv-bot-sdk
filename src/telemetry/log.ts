@@ -91,7 +91,9 @@ export function createLogger(bot: string, base: LogFields = {}, sink: LogSink = 
     try {
       const ids = traceIds();
       const line = formatLine(level, fixed, event, msg, fields, err);
-      sink(level, ids ? `${line.slice(0, -1)},"trace_id":"${ids.trace_id}","span_id":"${ids.span_id}"}` : line);
+      const r: unknown = sink(level, ids ? `${line.slice(0, -1)},"trace_id":"${ids.trace_id}","span_id":"${ids.span_id}"}` : line);
+      // A sink that returns a promise: one that rejects must not end the process either.
+      if (r && typeof (r as PromiseLike<unknown>).then === "function") (r as PromiseLike<unknown>).then(undefined, () => {});
     } catch {
       // Logging must never break the bot.
     }

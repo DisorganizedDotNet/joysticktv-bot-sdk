@@ -41,3 +41,7 @@ After a third review, of those fixes:
 - An install is removed only when Joystick has refused its refresh token and says its access token is dead: never on
   a 401 or a 4401 alone. A refresh whose answer never arrived is checked before the token is presented again.
 - A stopping bot waits up to 8 seconds for a refresh in flight. `HOST` sets the listening address.
+- Giving up on a tip is tied to the run, like everything else a run records, and is logged once. A retry pass ends
+  at the first sign of a locked database, not after waiting on every row. A tip that can't be stored for another
+  reason doesn't hold up the ones behind it; a repeat of a tip already given up on is a duplicate. Tips held in
+  memory for a removed channel are dropped first. A log sink that returns a rejecting promise can't end the process.
