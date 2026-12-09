@@ -30,13 +30,15 @@ export type Journal = {
    */
   take(row: number, channelId: string, msg: Outgoing, at: number): boolean;
 };
+export type JournalPause = { until: number; down?: boolean };
 export type OutboxOptions = {
   journal?: Journal;
   /**
-   * After the journal fails it is left alone until this time. Pass one object to every queue that writes to the same
-   * database, so one failure spares them all the wait; without it each queue keeps its own.
+   * After the journal fails it is left alone until `until`; `down` is whether that has been said. Pass one object to
+   * every queue that writes to the same database, so one failure spares them all the wait and is reported once;
+   * without it each queue keeps its own.
    */
-  journalPause?: { until: number };
+  journalPause?: JournalPause;
   /** Whether a message for the channel could be sent right now. A message leaves the journal only when it can. */
   ready?: (channelId: string) => boolean;
 };
@@ -70,13 +72,36 @@ export class Outbox {
     this.pause = o.journalPause ?? { until: 0 };
   }
 
-  private journalDown = false;
-  private pause: { until: number };
+  private pause: JournalPause;
+  /** Rows of messages that were dropped while the journal couldn't be touched: deleted as soon as it can be. */
+  private leftBehind: { row: number; channelId: string; msg: Outgoing; at: number }[] = [];
   /** The journal just failed: leave it alone for a while, and say so the first time. */
   private journalFailed(channelId: string, e: unknown) {
     this.pause.until = Date.now() + JOURNAL_BUSY_MS;
-    if (!this.journalDown) this.log?.warn("outbox.journal_failed", "outgoing chat couldn't be recorded or read back: until the database answers again it waits in memory only, and is lost if the bot stops before it is sent", { channel: channelId }, e);
-    this.journalDown = true;
+    if (!this.pause.down) this.log?.warn("outbox.journal_failed", "outgoing chat couldn't be recorded or read back: until the database answers again it waits in memory only, and is lost if the bot stops before it is sent", { channel: channelId }, e);
+    this.pause.down = true;
+  }
+  private leftTimer?: ReturnType<typeof setTimeout>;
+  private leaveBehind(l: { row: number; channelId: string; msg: Outgoing; at: number }) {
+    this.leftBehind.push(l);
+    // Looked at again once the pause is over, whether or not anything else is queued by then.
+    clearTimeout(this.leftTimer);
+    this.leftTimer = setTimeout(() => this.clearLeftBehind(), Math.max(0, this.pause.until - Date.now()) + 50);
+    (this.leftTimer as { unref?: () => void }).unref?.();
+  }
+  /** Deletes the rows of messages dropped while the journal was being left alone, so a restart can't send them. */
+  private clearLeftBehind() {
+    while (this.leftBehind.length && Date.now() >= this.pause.until) {
+      const l = this.leftBehind[0]!;
+      try {
+        this.o.journal?.take(l.row, l.channelId, l.msg, l.at);
+        this.pause.down = false;
+        this.leftBehind.shift();
+      } catch (e) {
+        this.journalFailed(l.channelId, e);
+      }
+    }
+    if (this.leftBehind.length) this.leaveBehind(this.leftBehind.pop()!);
   }
   /** Records a message in the journal. Not recorded (it waits in memory only) if the journal can't take it now. */
   private record(channelId: string, msg: Outgoing, at: number): number | undefined {
@@ -86,7 +111,7 @@ export class Outbox {
     if (Date.now() < this.pause.until) return undefined;
     try {
       const row = this.o.journal.add(channelId, msg, at);
-      this.journalDown = false;
+      this.pause.down = false;
       return row;
     } catch (e) {
       this.journalFailed(channelId, e);
@@ -96,13 +121,16 @@ export class Outbox {
   /** A message that will never be sent: its record goes too. */
   private forget(channelId: string, item: Queued | undefined) {
     if (item?.row === undefined) return;
-    // Left behind if the journal is being left alone or fails now: the message is gone from this queue, so the row is
-    // never sent from here, and it is too old to send by the time anything reads it again. It is cleaned up then.
-    if (Date.now() < this.pause.until) return;
+    // The message is gone from this queue. Its row must go too, or a restart in the next two minutes would read it back
+    // and send it. If the journal is being left alone, or fails now, the row is remembered and deleted when it can be.
+    const later = { row: item.row, channelId, msg: item.msg, at: item.at };
+    if (Date.now() < this.pause.until) return this.leaveBehind(later);
     try {
       this.o.journal?.take(item.row, channelId, item.msg, item.at);
+      this.pause.down = false;
     } catch (e) {
       this.journalFailed(channelId, e);
+      this.leaveBehind(later);
     }
   }
 
@@ -155,6 +183,9 @@ export class Outbox {
 
   /** Forgets what is waiting, in memory only: what the journal holds stays there (for the next start). */
   clear() {
+    clearTimeout(this.leftTimer);
+    this.clearLeftBehind(); // one last try for rows of dropped messages (not while the journal is being left alone)
+    clearTimeout(this.leftTimer);
     for (const t of this.timers.values()) clearTimeout(t);
     this.timers.clear();
     this.queues.clear();
@@ -167,6 +198,7 @@ export class Outbox {
     const wait = retry ? RETRY_MS : Math.max(0, (this.lastSent.get(channelId) ?? 0) + this.intervalMs - Date.now());
     const timer = setTimeout(() => {
       this.timers.delete(channelId);
+      this.clearLeftBehind();
       let stale = 0;
       while (q.length && Date.now() - q[0]!.at > MAX_WAIT_MS) (this.forget(channelId, q.shift()), stale++); // too stale to say now
       // Count only: a whisper's text can hold a control-page secret.
@@ -188,6 +220,7 @@ export class Outbox {
         let mine: boolean;
         try {
           mine = this.o.journal!.take(item.row, channelId, item.msg, item.at);
+          this.pause.down = false;
         } catch (e) {
           this.journalFailed(channelId, e);
           return this.pump(channelId, true); // the database is busy: try again later

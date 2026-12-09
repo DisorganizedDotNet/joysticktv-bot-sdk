@@ -7,7 +7,7 @@ import type { Install, Store } from "../storage/store";
 import type { Logger } from "../telemetry/log";
 import type { Metrics } from "../telemetry/metrics";
 import type { BotConfig } from "./config";
-import { Outbox, type Journal, type Outgoing } from "./outbox";
+import { Outbox, type Journal, type JournalPause, type Outgoing } from "./outbox";
 
 export type InstallsOptions = {
   store: Store;
@@ -49,9 +49,9 @@ export function createInstalls(o: InstallsOptions) {
     outboxes.delete(gw);
   };
 
-  /** Waiting chat is recorded in the bot's database, so a restart doesn't lose it. */
   /** Shared by every channel's queue: when the database is busy for one of them, it is busy for all. */
-  const journalPause = { until: 0 };
+  const journalPause: JournalPause = { until: 0 };
+  /** Waiting chat is recorded in the bot's database, so a restart doesn't lose it. */
   const journal: Journal = { add: (channelId, msg, at) => store.outgoing.add(channelId, msg, at), take: (row, channelId, msg, at) => store.outgoing.take(row, channelId, msg, at) };
 
   // One connection for the whole bot ("single"): every install still has a Gateway, which keeps its tokens fresh, but
@@ -254,13 +254,19 @@ export function createInstalls(o: InstallsOptions) {
       byChannel.set(install.channelId, gw);
       // Neither of these may keep the connection from starting: a gateway that is registered but never started is a
       // channel that stays dark, and in single-connection mode it could be the one carrying the whole bot.
-      try {
+      const setUp = (what: string, fn: () => void) => {
+        try {
+          fn();
+        } catch (e) {
+          log.error("install.setup_failed", `part of an install's set-up failed (${what}); its connection is started anyway`, { install: install.id, channel: install.channelId }, e);
+        }
+      };
+      const channelId = install.channelId;
+      setUp("recording its permissions", () => {
         const scope = tokenScope(install.accessToken);
-        if (scope) store.channels.setScope(install.channelId, scope);
-        o.onStarted?.(install.channelId);
-      } catch (e) {
-        log.error("install.setup_failed", "part of an install's set-up failed; its connection is started anyway", { install: install.id, channel: install.channelId }, e);
-      }
+        if (scope) store.channels.setScope(channelId, scope);
+      });
+      setUp("the started callback", () => o.onStarted?.(channelId));
     }
     // Last, with nothing after it that can fail: a carrier that was chosen but never started would leave the whole bot
     // without a connection.

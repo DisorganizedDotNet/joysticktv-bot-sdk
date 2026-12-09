@@ -179,3 +179,36 @@ test("when the journal fails for one channel's queue, the others don't each wait
   expect(sent.sort()).toEqual(["m0", "m1", "m2"]);
   expect(j.state.adds).toBe(1); // one try, one wait: not one per channel
 });
+
+test("a message dropped while the journal couldn't be touched loses its record as soon as it can be: a restart can't send it", async () => {
+  const j = memoryJournal();
+  const journalPause = { until: 0 };
+  const warnings: string[] = [];
+  const log = { warn: (event: string) => void warnings.push(event), info() {}, error() {}, child: () => log } as any;
+  const a = new Outbox(() => false, 10, 2, log, undefined, { journal: j.journal, journalPause, ready: () => false });
+  const b = new Outbox(() => false, 10, 2, log, undefined, { journal: j.journal, journalPause, ready: () => false });
+  for (const text of ["c1", "c2"]) a.enqueue("chA", cmd(text));
+  expect(j.texts()).toEqual(["c1", "c2"]);
+
+  // Another channel's record fails: the journal is left alone for a while.
+  j.state.failAdd = true;
+  b.enqueue("chB", cmd("b1"));
+  j.state.failAdd = false;
+  // Meanwhile chA overflows and drops its oldest reply. Its row can't be deleted right now.
+  a.enqueue("chA", cmd("c3"));
+  expect(a.pending("chA")).toEqual(["c2", "c3"]);
+  expect(j.texts()).toContain("c1");
+  expect(warnings).toEqual(["outbox.journal_failed"]); // one outage, said once, whichever channel noticed
+
+  // The database is still locked when the pause ends: the row stays, and the same outage isn't reported again.
+  j.state.failTake = true;
+  await Bun.sleep(JOURNAL_BUSY_MS + 300);
+  expect(j.texts()).toContain("c1");
+  expect(warnings).toEqual(["outbox.journal_failed"]);
+  j.state.failTake = false;
+  await Bun.sleep(JOURNAL_BUSY_MS + 300);
+  expect(j.texts()).not.toContain("c1"); // gone: nothing can read it back and send it
+  expect(j.texts()).toContain("c2");
+  a.clear();
+  b.clear();
+}, 25_000);
