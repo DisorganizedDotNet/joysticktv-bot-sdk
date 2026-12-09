@@ -156,3 +156,97 @@ test("an error hook that fails, by throwing or by a rejected promise, is reporte
   expect(run.exitCode).toBe(0);
   expect(JSON.parse(run.stdout.toString().trim().split("\n").at(-1)!)).toEqual({ alive: true, reported: 1 }); // said once, not per error
 });
+
+// ---------- found by review of the first fixes ----------
+
+test("with the test routes on, the server answers this machine only", async () => {
+  const { networkInterfaces } = await import("node:os");
+  const lan = Object.values(networkInterfaces())
+    .flat()
+    .find((i) => i && i.family === "IPv4" && !i.internal)?.address;
+  const port = freePort();
+  const bot = createBot({ info: info("loopback"), scopes: [], ...minimalCommands }, { config: { port, dbPath: ":memory:", publicUrl: "http://localhost:3000", enableTestRoutes: true }, logSink: () => {} });
+  bot.start();
+  try {
+    const local = await fetch(`http://127.0.0.1:${port}/api/test/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "v", text: "hi" }) });
+    expect(local.status).toBe(200);
+    if (lan) {
+      const outside = await fetch(`http://${lan}:${port}/api/test/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "v", text: "hi" }), signal: AbortSignal.timeout(1500) }).then(
+        (r) => `answered ${r.status}`,
+        () => "refused",
+      );
+      expect(outside).toBe("refused");
+    }
+  } finally {
+    bot.stop();
+  }
+});
+
+test("a database that already exists keeps the permissions it was given", async () => {
+  const { chmodSync } = await import("node:fs");
+  const path = join(tmpdir(), `sdk-mode-existing-${crypto.randomUUID()}.sqlite`);
+  const first = createBot({ info: info("mode2"), scopes: [], ...minimalCommands }, { config: { dbPath: path, publicUrl: "http://localhost" }, logSink: () => {} });
+  first.db.$client.close();
+  chmodSync(path, 0o640); // the operator lets a backup group read it
+  const again = createBot({ info: info("mode2"), scopes: [], ...minimalCommands }, { config: { dbPath: path, publicUrl: "http://localhost" }, logSink: () => {} });
+  expect(statSync(path).mode & 0o777).toBe(0o640);
+  again.db.$client.close();
+  for (const f of [path, `${path}-wal`, `${path}-shm`]) rmSync(f, { force: true });
+});
+
+test("addresses are read however a proxy or socket writes them, and a bad one can't break a request", async () => {
+  const { coarseKey } = await import("../../src/web/server");
+  expect(limitKey("1.2.3.4:5678")).toBe("1.2.3.4");
+  expect(limitKey("[2001:db8:1:2::9]:443")).toBe("2001:db8:1:2::/64");
+  expect(limitKey("fe80::1%eth0")).toBe("fe80:0:0:0::/64");
+  expect(limitKey("::ffff:102:304")).toBe("1.2.3.4"); // an IPv4 address in its other IPv6 spellings
+  expect(limitKey("0:0:0:0:0:ffff:1.2.3.4")).toBe("1.2.3.4");
+  expect(limitKey("64:ff9b::102:304")).toBe("64:ff9b:0:0::/64"); // a different network, not IPv4-mapped
+  for (const bad of [undefined, null, "", 42, {}, "not an address", ":::", "1::2::3"]) expect(typeof limitKey(bad)).toBe("string");
+  expect(limitKey(undefined)).toBe("?");
+  expect(coarseKey("203.0.113.77")).toBe("203.0.113.0/24");
+  expect(coarseKey("::ffff:203.0.113.77")).toBe("203.0.113.0/24");
+  expect(coarseKey("2001:db8:1:2::9")).toBe("2001:db8:1::/48");
+
+  const t = testBot((o: BotOptions) => createBot({ info: info("badip"), scopes: [], ...minimalCommands, clientIp: (() => undefined) as any }, { ...o, logSink: () => {} }));
+  expect((await t.bot.app.handle(new Request("http://localhost/health"))).status).toBe(200);
+  expect((await t.bot.app.handle(new Request("http://localhost/api/control/nope"))).status).toBe(404);
+  const thrower = testBot((o: BotOptions) => createBot({ info: info("throwip"), scopes: [], ...minimalCommands, clientIp: () => { throw new Error("bad header"); } }, { ...o, logSink: () => {} }));
+  expect((await thrower.bot.app.handle(new Request("http://localhost/api/control/nope"))).status).toBe(404);
+});
+
+test("when the limiter's table is full, newcomers are counted by their network: a flood from one network can't shut out the rest", () => {
+  const limiter = new WindowLimiter(60_000, { now: () => 1_000_000 });
+  for (let i = 0; i < MAX_KEYS; i++) limiter.allow(`flood-${i}`, 5); // the table fills with a flood of addresses
+  let floodAllowed = 0;
+  for (let i = 0; i < 1000; i++) if (limiter.allow(`flood-new-${i}`, 5, "flood-network")) floodAllowed++;
+  expect(floodAllowed).toBe(5); // more of the flood shares one network's budget
+  let othersAllowed = 0;
+  for (let i = 0; i < 50; i++) if (limiter.allow(`visitor-${i}`, 5, `network-${i}`)) othersAllowed++;
+  expect(othersAllowed).toBe(50); // visitors from other networks still get in
+  expect(limiter.allow("no-network-given", 5)).toBe(false);
+});
+
+test("an error hook that returns a rejecting promise-like, not a native Promise, is still contained", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (e: unknown) => void unhandled.push(e);
+  process.on("unhandledRejection", onUnhandled);
+  const lines: any[] = [];
+  const t = testBot((o: BotOptions) =>
+    createBot(
+      {
+        info: info("thenable"),
+        scopes: [],
+        commands: defineCommands({ status: { what: "s" } }, { overlay: false }),
+        handlers: { status: () => { throw new Error("handler bug"); } },
+        onError: (() => ({ then: (_ok: unknown, fail: (e: Error) => void) => setTimeout(() => fail(new Error("tracker down")), 1) })) as any,
+      },
+      { ...o, logSink: (_l, line) => void lines.push(JSON.parse(line)) },
+    ),
+  );
+  t.chat("v", "!hard");
+  await Bun.sleep(30);
+  process.off("unhandledRejection", onUnhandled);
+  expect(unhandled).toEqual([]);
+  expect(lines.filter((l) => l.event === "error_hook.failed")).toHaveLength(1);
+});

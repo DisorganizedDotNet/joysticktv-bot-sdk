@@ -22,3 +22,14 @@ After an audit (four independent reviews and an end-to-end run against a fake Jo
 - Request bodies are capped; Joystick errors no longer carry paths or answers into logs; an error hook can't end the
   process; declined whispers fall back; the test routes refuse a public address; the rate limiter is bounded.
 - `drizzle-orm`, `elysia`, `@opentelemetry/api` and `@openfeature/server-sdk` are peer dependencies.
+
+After a second review, of the fixes themselves:
+
+- A pending tip has one owner at a time, across processes: a retry must win a compare-and-set on the row. Runs are
+  counted when they start. `tipRetries`, `tip.attempt` and `tip.receivedAt` are new.
+- The atomic section takes the write lock at the start; a handler using another connection fails loudly instead of
+  counting a tip on every retry. A tip the database can't store is held and retried, not dropped.
+- Refreshed tokens are stored against what the store really holds, and a refresh in flight is waited for at
+  shutdown. A refused refresh token is presented once.
+- The test routes are served on the loopback interface only; an existing database keeps its file permissions; a
+  full rate-limit table counts newcomers by network.

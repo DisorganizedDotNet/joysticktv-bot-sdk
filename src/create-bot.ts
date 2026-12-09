@@ -388,7 +388,9 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       process.once("SIGINT", () => void bot.shutdown("SIGINT"));
       // Log-only: says how the process ended (a crash shows its exit code). It doesn't change how or when it exits.
       process.once("exit", (code) => log.info("bot.exit", "exiting", { code, uptime_s: Math.round((Date.now() - startedAt) / 1000) }));
-      app.listen({ port: config.port, maxRequestBodySize: config.maxRequestBodyBytes });
+      // With the test routes on, the server only answers this machine, whatever PUBLIC_URL says: they let whoever can
+      // reach them act as any streamer.
+      app.listen({ port: config.port, maxRequestBodySize: config.maxRequestBodyBytes, ...(config.enableTestRoutes ? { hostname: "127.0.0.1" } : {}) });
       log.info("bot.listening", `${def.info.emoji} ${def.info.name} on http://localhost:${config.port}`, { port: config.port, public: config.publicUrl });
     },
     stop() {

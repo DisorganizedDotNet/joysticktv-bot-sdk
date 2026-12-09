@@ -38,20 +38,59 @@ export type ServerOptions<S extends SettingsSchema> = {
   handleEvent(ev: any): void;
 };
 
+/** An address as written by a proxy or a socket, down to the address itself: no brackets, port or zone. */
+function bareAddress(address: unknown): string {
+  let a = String(address ?? "").trim().toLowerCase();
+  if (!a) return "?";
+  const bracketed = a.match(/^\[([^\]]+)\](?::\d+)?$/);
+  if (bracketed) a = bracketed[1]!;
+  else if (/^\d+\.\d+\.\d+\.\d+:\d+$/.test(a)) a = a.slice(0, a.lastIndexOf(":"));
+  a = a.replace(/%.*$/, ""); // an interface zone ("fe80::1%eth0")
+  return a || "?";
+}
+
+/** The eight groups of an IPv6 address (hex, no leading zeros), or null if it isn't one. */
+function ipv6Groups(a: string): string[] | null {
+  if (!a.includes(":")) return null;
+  let text = a;
+  // A trailing dotted quad ("::ffff:1.2.3.4") is two groups.
+  const quad = text.match(/^(.*:)(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (quad) text = `${quad[1]}${((Number(quad[2]) << 8) | Number(quad[3])).toString(16)}:${((Number(quad[4]) << 8) | Number(quad[5])).toString(16)}`;
+  const halves = text.split("::");
+  if (halves.length > 2) return null;
+  const front = halves[0] ? halves[0].split(":") : [];
+  const back = halves[1] ? halves[1].split(":") : [];
+  const groups = halves.length === 2 ? [...front, ...Array(Math.max(0, 8 - front.length - back.length)).fill("0"), ...back] : front;
+  if (groups.length !== 8 || !groups.every((g) => /^[0-9a-f]{1,4}$/.test(g))) return null;
+  return groups.map((g) => g.replace(/^0+(?=.)/, ""));
+}
+
+/** The IPv4 address inside an IPv4-mapped IPv6 address (::ffff:a.b.c.d, however it is written), or null. */
+function mappedIpv4(groups: string[]): string | null {
+  if (!groups.slice(0, 5).every((g) => g === "0") || groups[5] !== "ffff") return null;
+  const [hi, lo] = [parseInt(groups[6]!, 16), parseInt(groups[7]!, 16)];
+  return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+}
+
 /**
  * What a visitor's address is counted under. An IPv6 visitor usually has a whole /64 to pick addresses from, so those
- * are counted by their /64, or changing address would buy a fresh limit each time.
+ * are counted by their /64, or changing address would buy a fresh limit each time. An IPv4 address written as IPv6
+ * counts as the IPv4 address it is.
  */
-export function limitKey(address: string): string {
-  const a = address.toLowerCase();
-  const mapped = a.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) return mapped[1]!;
-  if (!a.includes(":")) return address;
-  const [head = "", tail] = a.split("::");
-  const front = head ? head.split(":") : [];
-  const back = tail ? tail.split(":") : [];
-  const groups = tail === undefined ? front : [...front, ...Array(Math.max(0, 8 - front.length - back.length)).fill("0"), ...back];
-  return `${groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":")}::/64`;
+export function limitKey(address: unknown): string {
+  const a = bareAddress(address);
+  const groups = ipv6Groups(a);
+  if (!groups) return a;
+  return mappedIpv4(groups) ?? `${groups.slice(0, 4).join(":")}::/64`;
+}
+
+/** The network a visitor is in (a /24, or a /48 for IPv6): what they are counted under when the table is full. */
+export function coarseKey(address: unknown): string {
+  const a = bareAddress(address);
+  const groups = ipv6Groups(a);
+  const v4 = groups ? mappedIpv4(groups) : /^\d+\.\d+\.\d+\.\d+$/.test(a) ? a : null;
+  if (v4) return `${v4.split(".").slice(0, 3).join(".")}.0/24`;
+  return groups ? `${groups.slice(0, 3).join(":")}::/48` : a;
 }
 
 export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
@@ -61,8 +100,14 @@ export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
   // The address the per-visitor rate limit counts. By default that's whoever opened the connection; a bot behind a
   // proxy or CDN says how to find the real visitor (see `clientIp` on the bot definition).
   const visitorOf = def.clientIp ?? ((_headers: Headers, socketAddress: string | undefined) => socketAddress || "?");
-  const clientIp = (request: Request, server: { requestIP(r: Request): { address: string } | null } | null) =>
-    limitKey(visitorOf(request.headers, server?.requestIP(request)?.address));
+  /** The visitor's address as the bot's `clientIp` (or the socket) gives it. Whatever that returns, it can't throw here. */
+  const visitor = (request: Request, server: { requestIP(r: Request): { address: string } | null } | null): unknown => {
+    try {
+      return visitorOf(request.headers, server?.requestIP(request)?.address);
+    } catch {
+      return "?";
+    }
+  };
 
   // The first part of a path that is safe to name. Anything else, such as an old control link with its secret in the
   // path, is "other": a request's path never goes into a span or a metric.
@@ -122,7 +167,8 @@ export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
       // Only real asset locations are exempt (the site's hashed-asset folder /_astro/ and top-level files like
       // /favicon.svg), never "/y/x.css".
       if (path === "/health" || path.startsWith("/_astro/") || /^\/[^/]+\.(?:js|css|png|jpe?g|gif|svg|webp|ico|woff2?|txt|webmanifest)$/i.test(path)) return;
-      if (!apiLimiter.allow(clientIp(request, server), config.apiRequestsPerMinute))
+      const who = visitor(request, server);
+      if (!apiLimiter.allow(limitKey(who), config.apiRequestsPerMinute, coarseKey(who)))
         return new Response("Too many requests", { status: 429, headers: { "retry-after": "60" } });
     })
     // `build` changes with every new build (the git commit, or a per-start id when unknown), so an open overlay can
