@@ -1,0 +1,79 @@
+# Telemetry
+
+The SDK describes what a bot does as logs, traces and metrics, reports every error it catches, and can ask feature
+flags. It sends none of it anywhere itself:
+
+- **Logs** are JSON lines on stdout and stderr. Collect them with whatever collects your process's output.
+- **Traces and metrics** go through the [OpenTelemetry](https://opentelemetry.io) API. They are recorded only when your
+  application installs an OpenTelemetry SDK and an exporter.
+- **Flags** go through [OpenFeature](https://openfeature.dev). Every flag is its default until your application sets a
+  provider.
+
+[`examples/with-otel`](../examples/with-otel) wires all of it up.
+
+## Turning it on
+
+Set up OpenTelemetry **before** `createBot` runs: a meter created before a provider is set stays silent.
+
+On Bun, three things differ from Node:
+
+- Register a context manager yourself (`AsyncLocalStorageContextManager`), or spans won't follow work across `await`.
+- Node's automatic instrumentation does not see Bun's `fetch`, SQLite or WebSocket. The SDK creates its own spans for
+  what it does; add spans for your own work with `withSpan` from `joysticktv-bot-sdk/telemetry`.
+- Give the bot an `onShutdown` that flushes your exporters, or the last few seconds are lost when the process stops.
+
+## Traces
+
+| Span | When | Attributes |
+|---|---|---|
+| `joystick.event` | every event from Joystick | `joystick.event.type`, `joystick.channel.id`, `joystick.event.id` |
+| `bot.handler` | a handler or command of yours runs | `bot.handler` (`onTip`, `!word verb`…), `joystick.channel.id` |
+| `joystick.rest` | a call to Joystick's REST API | `http.request.method`, `joystick.rest.route`, `http.response.status_code` |
+| `HTTP <method>` | a request to the bot's web server | `http.request.method`, `http.route.group`, `http.response.status_code` |
+
+A handler's span is a child of its event's span, and REST calls made inside a handler are children of the handler.
+A thrown error is recorded on its span. A feature flag asked inside a span is noted on it
+(`feature_flag.evaluation`).
+
+## Metrics
+
+Every metric has a `bot` attribute (the bot's slug).
+
+| Metric | Kind | Other attributes |
+|---|---|---|
+| `joystick.events.received` | counter | `type` |
+| `joystick.events.duplicate` | counter | `type` |
+| `bot.handler.duration` | histogram, seconds | `handler` |
+| `bot.handler.errors` | counter | `handler` |
+| `bot.commands` | counter | `verb`, `outcome` (`ran`, `help`, `bad_arguments`, `blocked`, `paused`, `not_allowed`, `cooldown`, `channel_limit`, `mod_limit`) |
+| `joystick.installs` | gauge | |
+| `joystick.gateway.connected` | gauge | |
+| `joystick.gateway.disconnects` | counter | `code` |
+| `joystick.gateway.refused_actions` | counter | |
+| `bot.outbox.queued` | gauge | |
+| `bot.outbox.dropped` | counter | `reason` (`stale`, `too_many_commands`, `too_many_tips`) |
+| `joystick.rest.duration` | histogram, seconds | `method`, `route`, `status` |
+| `joystick.token.refreshes` | counter | `result` (`ok`, `revoked`, `failed`) |
+| `http.server.request.duration` | histogram, seconds | `method`, `group`, `status` |
+
+## Errors
+
+`onError(err, { where, channelId })` on the bot definition is called with every error the SDK catches: a handler or
+command that threw, a failed tick, a failed web request. The error has already been logged and recorded on its trace.
+Send it to your error tracker there. If the hook itself throws, the bot carries on.
+
+## Flags
+
+```ts
+const on = await rt.flags.boolean("new-scoring", false, { channelId });
+```
+
+The channel is the flag's targeting key, so a provider can turn something on for one channel at a time.
+
+## What is never recorded
+
+No log line, span or metric carries a username, chat or tip text, a token or a control secret. Request paths and the
+ids in REST paths are left out as well, because they can contain those. Channel ids appear in logs and traces, not in
+metrics. Tests enforce this: they feed a bot named chat, tips and follows and search everything it emitted.
+
+A thrown error's message *is* recorded, so never put viewer text in one.

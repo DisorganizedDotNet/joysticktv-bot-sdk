@@ -35,6 +35,7 @@ jobs:
       - run: scripts/checks.sh typecheck
       - run: scripts/checks.sh migrations
       - run: scripts/checks.sh package
+      - run: scripts/checks.sh examples
 
   lint:
     name: Workflows, shell

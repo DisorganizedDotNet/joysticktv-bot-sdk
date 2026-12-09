@@ -39,6 +39,8 @@ export type BotOptions = {
 
 /** How often a running bot writes its `bot.heartbeat` line (gateway state and event counts). */
 export const HEARTBEAT_MS = 60_000;
+/** How long `onShutdown` may take before the process exits anyway. */
+export const SHUTDOWN_HOOK_MS = 5000;
 /** How often a running bot asks Joystick whether each channel is live (start and end events update it at once). */
 export const LIVE_CHECK_MS = 60_000;
 
@@ -329,6 +331,13 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
         db.$client.close();
       } catch (e) {
         log.error("bot.stop_failed", "clean stop failed", {}, e);
+      }
+      if (def.onShutdown) {
+        try {
+          await Promise.race([Promise.resolve().then(() => def.onShutdown!()), Bun.sleep(SHUTDOWN_HOOK_MS)]);
+        } catch (e) {
+          log.error("bot.shutdown_hook_failed", "onShutdown failed", {}, e);
+        }
       }
       exit(0);
     },
