@@ -1,7 +1,7 @@
-import type { BotConfig } from "./config";
-import { createLogger, type Logger } from "./log";
-import { Outbox, type Outgoing } from "./outbox";
-import { tokenScope, type Install, type Store, type Tokens } from "./store";
+import type { BotConfig } from "../runtime/config";
+import { createLogger, type Logger } from "../telemetry/log";
+import { Outbox, type Outgoing } from "../runtime/outbox";
+import { tokenScope, type Install, type Store, type Tokens } from "../storage/store";
 
 const API = "https://api.joystick.tv";
 // ActionCable matches subscriptions by this exact string, so sends must reuse it.

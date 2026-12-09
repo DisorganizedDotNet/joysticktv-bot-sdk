@@ -1,5 +1,5 @@
 // Joystick's REST API (https://api.joystick.tv/api/v1/...), called with a channel install's access token.
-import type { Fetch } from "./joystick";
+import type { Fetch } from "./client";
 
 const API = "https://api.joystick.tv";
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";

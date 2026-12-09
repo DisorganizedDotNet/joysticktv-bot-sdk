@@ -2,7 +2,7 @@
 // the control page shows a support code (the start of the channel id every log line carries).
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { createBot, defineCommands, type BotOptions } from "../src";
-import { testBot } from "../src/testing";
+import { testBot } from "../src/testing/test-bot";
 
 const MIGRATIONS = new URL("./migrations", import.meta.url).pathname;
 

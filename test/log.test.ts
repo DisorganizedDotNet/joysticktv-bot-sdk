@@ -1,11 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { createBot, defineCommands, text, type BotOptions } from "../src";
-import { loadConfig } from "../src/config";
-import { Gateway, STALE_MS, type OAuth } from "../src/joystick";
-import { createLogger, errorFields, fieldValue, formatLine, MAX_FRAMES, MAX_VALUE, type LogLevel } from "../src/log";
-import { Outbox } from "../src/outbox";
-import type { Install, Store } from "../src/store";
-import { testBot } from "../src/testing";
+import { loadConfig } from "../src/runtime/config";
+import { Gateway, STALE_MS, type OAuth } from "../src/joystick/client";
+import { createLogger, errorFields, fieldValue, formatLine, MAX_FRAMES, MAX_VALUE, type LogLevel } from "../src/telemetry/log";
+import { Outbox } from "../src/runtime/outbox";
+import type { Install, Store } from "../src/storage/store";
+import { testBot } from "../src/testing/test-bot";
 
 const MIGRATIONS = new URL("./migrations", import.meta.url).pathname;
 

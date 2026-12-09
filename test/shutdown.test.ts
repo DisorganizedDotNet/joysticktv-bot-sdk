@@ -2,7 +2,7 @@
 // database, and exits at once.
 import { expect, test } from "bun:test";
 import { createBot, type BotOptions } from "../src";
-import { minimalCommands, testBot } from "../src/testing";
+import { minimalCommands, testBot } from "../src/testing/test-bot";
 
 const MIGRATIONS = new URL("./migrations", import.meta.url).pathname;
 const makeBot = (opts: BotOptions) =>

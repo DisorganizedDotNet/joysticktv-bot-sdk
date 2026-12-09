@@ -1,9 +1,9 @@
 import { overlaySizeText } from "./types";
-import { parseChat, parseChatEdit, parsePresence, parseStreamEvent, parseTip, type Chat, type Roles } from "./events";
+import { parseChat, parseChatEdit, parsePresence, parseStreamEvent, parseTip, type Chat, type Roles } from "../joystick/events";
 import { Cooldowns, WindowLimiter } from "./safety/limits";
 import { usernameShaped, ViewerInput } from "./safety/safe-text";
 import { defaultReply, parseArgs, usage, type ReplyMode, type VerbSpec } from "./commands";
-import { createLogger, type Logger } from "./log";
+import { createLogger, type Logger } from "../telemetry/log";
 import type { SettingsSchema } from "./settings";
 import type { BotDefinition, Role, Runtime } from "./types";
 
