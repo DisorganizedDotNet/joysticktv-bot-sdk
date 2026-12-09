@@ -1,4 +1,4 @@
-import { treaty } from "@elysiajs/eden";
+import { treaty, type Treaty } from "@elysiajs/eden";
 import type { BotConfig } from "../runtime/config";
 import type { Bot, BotOptions } from "../create-bot";
 import type { MessageKind } from "../runtime/outbox";
@@ -148,6 +148,7 @@ export function testBot<B extends Bot>(make: (opts: BotOptions) => B, opts: { co
     },
     /** Lets pending whispers (Joystick API calls) finish. */
     flush: () => Bun.sleep(5),
-    api: treaty(bot.app),
+    /** A typed client for the bot's own HTTP API (its control routes and anything it adds). */
+    api: treaty(bot.app) as Treaty.Create<B["app"]>,
   };
 }
