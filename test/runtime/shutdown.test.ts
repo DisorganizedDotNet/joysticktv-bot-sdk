@@ -1,8 +1,8 @@
 // A deploy or restart stops the process with SIGTERM. The bot lets queued chat go out, closes its connections and its
 // database, and exits at once.
 import { expect, test } from "bun:test";
-import { createBot, type BotOptions } from "../src";
-import { minimalCommands, testBot } from "../src/testing/test-bot";
+import { createBot, type BotOptions } from "../../src";
+import { minimalCommands, testBot } from "../../src/testing/test-bot";
 
 const makeBot = (opts: BotOptions) =>
   createBot(

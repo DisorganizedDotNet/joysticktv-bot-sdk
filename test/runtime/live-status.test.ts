@@ -1,7 +1,7 @@
 // onLiveStatus: Joystick's stream status reaches the bot only when it says something no event already said.
 import { expect, test } from "bun:test";
-import { createBot, type BotOptions } from "../src";
-import { minimalCommands, testBot } from "../src/testing/test-bot";
+import { createBot, type BotOptions } from "../../src";
+import { minimalCommands, testBot } from "../../src/testing/test-bot";
 
 function makeWatcher(opts: BotOptions) {
   const heard: boolean[] = [];

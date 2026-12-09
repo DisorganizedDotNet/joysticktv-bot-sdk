@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { Elysia } from "elysia";
-import { amount, commandDocs, createBot, defineCommands, isStreamEnd, isStreamStart, JoystickApiError, length, number, optional, parseChat, percent, text, user, type BotOptions } from "../src";
-import { minimalCommands, testBot } from "../src/testing/test-bot";
+import { amount, commandDocs, createBot, defineCommands, isStreamEnd, isStreamStart, JoystickApiError, length, number, optional, parseChat, percent, text, user, type BotOptions } from "../../src";
+import { minimalCommands, testBot } from "../../src/testing/test-bot";
 
 
 // A tiny bot that exercises every SDK feature.

@@ -1,8 +1,8 @@
 // Tips in Joystick's real shape: a tip-menu purchase is
 // { type: "tipped", text, data: { who, how_much, tip_menu_item, is_test } }.
 import { expect, test } from "bun:test";
-import { createBot, parseTip, type BotOptions, type Tip } from "../src";
-import { minimalCommands, testBot } from "../src/testing/test-bot";
+import { createBot, parseTip, type BotOptions, type Tip } from "../../src";
+import { minimalCommands, testBot } from "../../src/testing/test-bot";
 
 const tipped = (data: Record<string, unknown>, text = "Kat tipped 50 tokens") => ({ v: 2, type: "tipped", id: "t1", channel_id: "ch1", text, data });
 

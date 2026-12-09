@@ -4,7 +4,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openDb, SDK_MIGRATIONS_TABLE } from "../src/storage/db";
+import { openDb, SDK_MIGRATIONS_TABLE } from "../../src/storage/db";
 
 const dir = mkdtempSync(join(tmpdir(), "sdk-migrations-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
