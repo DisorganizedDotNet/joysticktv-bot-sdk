@@ -38,6 +38,22 @@ export type ServerOptions<S extends SettingsSchema> = {
   handleEvent(ev: any): void;
 };
 
+/**
+ * What a visitor's address is counted under. An IPv6 visitor usually has a whole /64 to pick addresses from, so those
+ * are counted by their /64, or changing address would buy a fresh limit each time.
+ */
+export function limitKey(address: string): string {
+  const a = address.toLowerCase();
+  const mapped = a.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  if (mapped) return mapped[1]!;
+  if (!a.includes(":")) return address;
+  const [head = "", tail] = a.split("::");
+  const front = head ? head.split(":") : [];
+  const back = tail ? tail.split(":") : [];
+  const groups = tail === undefined ? front : [...front, ...Array(Math.max(0, 8 - front.length - back.length)).fill("0"), ...back];
+  return `${groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":")}::/64`;
+}
+
 export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
   const { def, rt, config, log } = o;
   const handleEvent = o.handleEvent;
@@ -46,7 +62,7 @@ export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
   // proxy or CDN says how to find the real visitor (see `clientIp` on the bot definition).
   const visitorOf = def.clientIp ?? ((_headers: Headers, socketAddress: string | undefined) => socketAddress || "?");
   const clientIp = (request: Request, server: { requestIP(r: Request): { address: string } | null } | null) =>
-    visitorOf(request.headers, server?.requestIP(request)?.address);
+    limitKey(visitorOf(request.headers, server?.requestIP(request)?.address));
 
   // The first part of a path that is safe to name. Anything else, such as an old control link with its secret in the
   // path, is "other": a request's path never goes into a span or a metric.
@@ -96,8 +112,11 @@ export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
       const p = params as Record<string, string> | undefined;
       if (p?.secret === CONTROL_PATH) p.secret = headers[CONTROL_HEADER] ?? "";
     })
-    .onRequest(({ request, server }) => {
+    .onRequest(({ request, server, set }) => {
       const path = new URL(request.url).pathname;
+      // What the control API answers is one streamer's, and the install pages redirect with a channel's secret in the
+      // address. Neither may be kept by a cache in front of the bot and replayed to someone else.
+      if (path.startsWith("/api/control/") || path === "/callback" || path === "/install") set.headers["cache-control"] = "no-store";
       // Every request is rate limited per IP except built site files (scripts, styles, images), so pages that
       // do work per request (e.g. a public card or year page) can't be hammered either.
       // Only real asset locations are exempt (the site's hashed-asset folder /_astro/ and top-level files like

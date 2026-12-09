@@ -1,17 +1,29 @@
 // One place every caught error goes, so an application can send them to whatever tracks its errors.
+import type { Logger } from "./log";
 
 /** Where an error was caught. `where` is a handler or command name (never chat text); `channelId` when it has one. */
 export type ErrorContext = { where: string; channelId?: string };
 /** Called with every error the SDK catches (it has already been logged and recorded on the active span). */
-export type ErrorHook = (err: unknown, context: ErrorContext) => void;
+export type ErrorHook = (err: unknown, context: ErrorContext) => void | Promise<void>;
 
-/** Wraps a hook so that it can never throw back into the bot. */
-export function safeErrorHook(hook: ErrorHook | undefined): ErrorHook {
+/**
+ * Wraps a hook so that it can never hurt the bot: not by throwing, and not by returning a promise that rejects (an
+ * unhandled rejection ends the process). A hook that fails is reported in the log, at most once a minute.
+ */
+export function safeErrorHook(hook: ErrorHook | undefined, log?: Logger): ErrorHook {
+  let lastReported = 0;
+  const report = (e: unknown) => {
+    if (!log || Date.now() - lastReported < 60_000) return;
+    lastReported = Date.now();
+    log.error("error_hook.failed", "the onError hook itself failed: errors may not be reaching your error tracker", {}, e);
+  };
   return (err, context) => {
+    if (!hook) return;
     try {
-      hook?.(err, context);
-    } catch {
-      // An error tracker that fails must not take the bot down with it.
+      const result = hook(err, context);
+      if (result instanceof Promise) result.catch(report);
+    } catch (e) {
+      report(e);
     }
   };
 }

@@ -17,6 +17,9 @@ export function loadConfig(defaults: { dbPath: string }) {
     sendQueueMax: num(env.SEND_QUEUE_MAX, 5),
     // Per-IP request budget per minute for the web API (overlays poll about once a second).
     apiRequestsPerMinute: num(env.API_REQUESTS_PER_MINUTE, 240),
+    // The largest request body the web server reads. The control API and the install pages need a few kilobytes; a
+    // bot whose own routes take uploads raises it.
+    maxRequestBodyBytes: num(env.MAX_REQUEST_BODY_BYTES, 64 * 1024),
     enableTestRoutes: env.ENABLE_TEST_ROUTES === "true",
     // Logs the first few raw tip events after each start (set LOG_RAW_TIPS=false to silence).
     logRawTips: env.LOG_RAW_TIPS !== "false",

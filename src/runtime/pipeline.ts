@@ -171,7 +171,11 @@ export function createPipeline<S extends SettingsSchema>(
     if (!row.scope?.split(/\s+/).includes(WHISPER_SCOPE)) return said("no whisper permission: posted the hint");
     const text = `🔒 ${def.info.name} control page: ${rt.controlUrl(row.controlSecret)}`;
     note("whispering the link");
-    rt.joystickApi(chat.channelId, "POST", "/chat/whispers", { username: chat.username, text }).then((r) => note(`whisper answered ${JSON.stringify({ sent: (r as any)?.sent })}`)).catch((e) => {
+    rt.joystickApi(chat.channelId, "POST", "/chat/whispers", { username: chat.username, text }).then((r) => {
+      note(`whisper answered ${JSON.stringify({ sent: (r as any)?.sent })}`);
+      // Accepted but not delivered: the streamer still needs to know where the link is.
+      if ((r as any)?.sent === false) hint();
+    }).catch((e) => {
       // Never log the text: it holds the secret.
       // Only the message, with the secret cut out: the error's other fields (e.g. the response body) aren't logged.
       log.error("control.whisper_failed", "control-link whisper failed", {
