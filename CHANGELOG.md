@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.4
+
+- `astro` is no longer a peer dependency. As one (even optional), a production install of a bot brought Astro and
+  its build tools into the bot's image, about 240 MB of them. A bot that uses the site pages has `astro` in its own
+  dev dependencies, which is all building its site needs.
+
 ## 0.2.3
 
 - **Site pages** (`/site/…`, optional, Astro): the front page, control page, installed page, terms and privacy, the

@@ -137,8 +137,8 @@ On your own machine the token is a classic personal access token with `read:pack
 workflow's own `GITHUB_TOKEN` (with `packages: read`), once the package's settings give that repository access.
 
 The SDK expects these alongside it (Bun installs them for you; with automatic peer installs off, add them yourself):
-`drizzle-orm`, `elysia`, `@opentelemetry/api` and `@openfeature/server-sdk`. `astro` is needed only by a bot that
-uses the SDK's site pages.
+`drizzle-orm`, `elysia`, `@opentelemetry/api` and `@openfeature/server-sdk`. A bot that uses the SDK's site pages
+adds `astro` to its own dev dependencies (it builds the site; nothing at runtime needs it).
 
 ## Seeing what it does
 
