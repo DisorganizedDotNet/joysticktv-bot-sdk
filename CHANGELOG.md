@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.5
+
+Nothing kept for old setups:
+
+- The control page is served at `/control` only (links are `/control#k=<secret>`); `/control/<secret>` is no longer a
+  page.
+- The SDK no longer adopts SDK tables made by a bot's own migrations before the SDK shipped its own, nor checks such
+  tables for missing columns. Its first migration creates its tables plainly.
+
 ## 0.1.4
 
 - Stream sessions: each channel's streams, numbered from 1, kept in the database (`stream_sessions`, migration

@@ -40,10 +40,8 @@ export function staticSite(dist: string | undefined) {
   };
 
   return new Elysia()
-    // Current links are /control#k=<secret>; /control/<secret> still works for old links (the page moves the
-    // secret into the fragment).
+    // Control links are /control#k=<secret>: the secret rides in the fragment, which browsers never send to a server.
     .get("/control", controlPage)
-    .get("/control/:secret", controlPage)
     .get("/*", async ({ params, set }) => {
       let path: string;
       try {
