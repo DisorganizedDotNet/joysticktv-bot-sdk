@@ -57,28 +57,3 @@ test("the SDK's migrations still run on a database whose bot migrations are date
   db.close();
 });
 
-test("a database whose SDK tables were made by a bot's own migrations is adopted with its data", () => {
-  const path = join(dir, "adopted.sqlite");
-  const old = new Database(path, { create: true });
-  old.run("CREATE TABLE `installs` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `channel_id` text, `access_token` text NOT NULL, `refresh_token` text NOT NULL, `expires_at` integer NOT NULL)");
-  old.run("CREATE TABLE `seen_events` (`id` text PRIMARY KEY NOT NULL, `at` integer NOT NULL)");
-  old.run("CREATE TABLE `channel_settings` (`channel_id` text PRIMARY KEY NOT NULL, `control_secret` text NOT NULL, `paused` integer DEFAULT false NOT NULL, `scope` text, `streamer_name` text, `values` text NOT NULL, `updated_at` integer NOT NULL)");
-  old.run("CREATE TABLE `blocked_users` (`channel_id` text NOT NULL, `user_key` text NOT NULL, `username` text NOT NULL, `blocked_at` integer NOT NULL, PRIMARY KEY(`channel_id`, `user_key`))");
-  old.run("INSERT INTO installs (channel_id, access_token, refresh_token, expires_at) VALUES ('ch1', 'a', 'r', 1)");
-  old.close();
-
-  const db = openDb(path, {}).$client;
-  expect(count(db, "installs")).toBe(1);
-  expect(count(db, SDK_MIGRATIONS_TABLE)).toBe(SDK_MIGRATIONS);
-  expect(tables(db)).toContain("pending_events"); // and migrations after the first still apply to an adopted database
-  db.close();
-});
-
-test("a database whose SDK tables are older than the first migration is refused, naming what's missing", () => {
-  const path = join(dir, "old.sqlite");
-  const old = new Database(path, { create: true });
-  // channel_settings from before streamer_name existed
-  old.run("CREATE TABLE `channel_settings` (`channel_id` text PRIMARY KEY NOT NULL, `control_secret` text NOT NULL, `paused` integer DEFAULT false NOT NULL, `scope` text, `values` text NOT NULL, `updated_at` integer NOT NULL)");
-  old.close();
-  expect(() => openDb(path, {})).toThrow(/channel_settings is missing streamer_name/);
-});

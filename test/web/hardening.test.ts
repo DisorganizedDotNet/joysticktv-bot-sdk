@@ -431,3 +431,10 @@ test("a database readable by its group only is taken as intended: no warning", a
   expect(lines.filter((l) => l.event === "db.permissions")).toEqual([]);
   for (const f of [path, `${path}-wal`, `${path}-shm`]) rmSync(f, { force: true });
 });
+
+test("the control page is served at /control only: a secret in the path is never a page", async () => {
+  const t = testBot((o: BotOptions) => createBot({ info: info("site"), scopes: [], ...minimalCommands }, { ...o, logSink: () => {} }));
+  const page = await t.bot.app.handle(new Request("http://localhost/control"));
+  expect([200, 404]).toContain(page.status); // 404 when the bot has no site built; never a different page
+  expect((await t.bot.app.handle(new Request("http://localhost/control/some-secret"))).status).toBe(404);
+});

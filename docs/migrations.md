@@ -21,11 +21,6 @@ They run after the SDK's and are recorded in Drizzle's own table, so neither set
 Your Drizzle Kit config should list only your own tables. To query the SDK's, import them from
 `@disorganizeddotnet/joysticktv-bot-sdk/schema`. A bot with no tables of its own leaves `migrationsFolder` out.
 
-## A database from before the SDK had its own migrations
-
-If a bot's own migrations created the SDK's tables, the SDK adopts them as they are, data included. If those tables are
-older than the SDK's first migration, the bot refuses to start and names the missing columns.
-
 ## Chat that is waiting to go out
 
 Chat messages and whispers the bot has queued are also written to `outgoing_messages`, and deleted in the instant
