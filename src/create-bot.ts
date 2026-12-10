@@ -10,6 +10,7 @@ import type { VerbSpec, Verbs } from "./runtime/commands";
 import { loadConfig, type BotConfig } from "./runtime/config";
 import { createInstalls } from "./runtime/installs";
 import { createLive } from "./runtime/live";
+import { createStreams } from "./runtime/streams";
 import { MAX_WAIT_MS } from "./runtime/outbox";
 import { createPipeline, HELP_COOLDOWN } from "./runtime/pipeline";
 import { systemClock, type Clock } from "./runtime/safety/limits";
@@ -112,6 +113,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
   const onError = safeErrorHook(def.onError, log);
   const db = openDb(config.dbPath, def.schema ?? {}, def.migrationsFolder);
   const store = createStore(db, clock, tokenChannel);
+  const streams = createStreams(store, () => clock.now());
   // A new database is created for the bot's user alone; one that was already there keeps the permissions it has. If
   // those let others read it, say so: it holds every streamer's tokens.
   if (config.dbPath !== ":memory:" && config.dbPath !== "" && !config.dbPath.startsWith("file:")) {
@@ -146,6 +148,9 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     store.outgoing.removeChannel(channelId); // chat still waiting to go out to it
     const dropped = store.pending.removeChannel(channelId);
     if (dropped) log.warn("pending.removed", "unhandled tips were removed with the channel", { channel: channelId, count: dropped });
+    // Nothing more will be heard from the channel: its stream (if one was on) ends here, so a reinstall starts afresh.
+    const ended = streams.end(channelId);
+    if (ended.ended) pipeline.streamChange(channelId, ended);
     try {
       def.onUninstall?.(channelId);
     } catch (e) {
@@ -174,7 +179,12 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     log,
     ask: (channelId) => rt.joystickApi<{ live?: unknown }>(channelId, "GET", "/me/stream"),
     // The bot catches up (see onLiveStatus), but only for a channel it still has.
-    onChange: (channelId, now) => void (rt.isInstalled(channelId) && pipeline.liveStatus(channelId, now)),
+    onChange: (channelId, now) => {
+      if (!rt.isInstalled(channelId)) return;
+      // Streams first, so the bot's onLiveStatus already sees the stream it caught up on.
+      pipeline.streamChange(channelId, now ? streams.start(channelId, "status") : streams.end(channelId));
+      pipeline.liveStatus(channelId, now);
+    },
     onNotInstalled: (channelId) => installs.confirmUninstalled(channelId),
   });
 
@@ -290,6 +300,11 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     },
     isInstalled: (channelId) => !!store.installs.byChannel(channelId),
     liveNow: (channelId) => live.now(channelId),
+    streams: { current: (channelId) => streams.current(channelId) },
+    isStreamer: (channelId, username) => {
+      const owner = store.channels.find(channelId)?.streamerName;
+      return !!owner && owner.trim().toLowerCase() === username.trim().toLowerCase();
+    },
     log,
     flags: createFlags(def.info.slug),
   };
@@ -307,7 +322,13 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     }
     const se = parseStreamEvent(ev);
     const change = se ? liveChange(se.type) : undefined;
-    if (se && change !== undefined) live.set(se.channelId, change);
+    if (se && change !== undefined) {
+      live.set(se.channelId, change);
+      // A repeat of an event changes nothing (a second start within minutes is the same stream; a second end finds
+      // none open), so this needs no deduplication of its own.
+      if (rt.isInstalled(se.channelId))
+        pipeline.streamChange(se.channelId, change ? streams.start(se.channelId, "event") : streams.end(se.channelId));
+    }
     // One trace per event: what the bot does about it (its handler, database writes, calls to Joystick) hangs off this.
     try {
       withSpan(

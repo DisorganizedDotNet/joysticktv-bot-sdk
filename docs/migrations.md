@@ -1,7 +1,7 @@
 # The database and migrations
 
-A bot has one SQLite file. The SDK keeps six tables in it (`installs`, `channel_settings`, `blocked_users`,
-`seen_events`, `pending_events`, `outgoing_messages`) and a bot may add its own. The file is created readable by the bot's own user only:
+A bot has one SQLite file. The SDK keeps seven tables in it (`installs`, `channel_settings`, `blocked_users`,
+`seen_events`, `pending_events`, `outgoing_messages`, `stream_sessions`) and a bot may add its own. The file is created readable by the bot's own user only:
 it holds every streamer's tokens.
 
 ## The SDK's tables

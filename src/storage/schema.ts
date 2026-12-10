@@ -55,6 +55,21 @@ export const outgoingMessages = sqliteTable("outgoing_messages", {
   at: integer("at").notNull(),
 });
 
+/**
+ * Each channel's streams, numbered from 1, as Joystick's start and end events and its stream status report them. The
+ * open one (no `endedAt`) is the stream on now. Kept across restarts, so a bot that restarts mid-stream carries on in it.
+ */
+export const streamSessions = sqliteTable(
+  "stream_sessions",
+  {
+    channelId: text("channel_id").notNull(),
+    number: integer("number").notNull(),
+    startedAt: integer("started_at").notNull(),
+    endedAt: integer("ended_at"),
+  },
+  (t) => [primaryKey({ columns: [t.channelId, t.number] })],
+);
+
 /** Per-channel controls: the secret control-page link, pause, granted scopes and settings values. */
 export const channelSettings = sqliteTable("channel_settings", {
   channelId: text("channel_id").primaryKey(),
@@ -85,4 +100,4 @@ export const blockedUsers = sqliteTable(
   (t) => [primaryKey({ columns: [t.channelId, t.userKey] })],
 );
 
-export const sdkSchema = { installs, seenEvents, pendingEvents, channelSettings, blockedUsers };
+export const sdkSchema = { installs, seenEvents, pendingEvents, channelSettings, blockedUsers, streamSessions };
