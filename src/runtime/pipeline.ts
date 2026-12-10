@@ -1,3 +1,4 @@
+import type { StreamSession } from "./streams";
 import { overlaySizeText } from "./types";
 import { isTipEvent, parseChat, parseChatEdit, parsePresence, parseStreamEvent, parseTip, type Chat, type Roles, type Tip } from "../joystick/events";
 import { Cooldowns, WindowLimiter } from "./safety/limits";
@@ -508,6 +509,13 @@ export function createPipeline<S extends SettingsSchema>(
   };
 
   return {
+    /** A stream ended and/or started (see rt.streams): the bot's hooks, ended first. */
+    streamChange(channelId: string, change: { started?: StreamSession; ended?: StreamSession }) {
+      const { onStreamStart, onStreamEnd } = def;
+      const { started, ended } = change;
+      if (ended && onStreamEnd) run("onStreamEnd", channelId, () => onStreamEnd(rt.channel(channelId), ended));
+      if (started && onStreamStart) run("onStreamStart", channelId, () => onStreamStart(rt.channel(channelId), started));
+    },
     /** Joystick's stream status changed without a start or end event the bot heard (see onLiveStatus). */
     liveStatus(channelId: string, live: boolean) {
       const onLiveStatus = def.onLiveStatus;

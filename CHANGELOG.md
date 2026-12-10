@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.4
+
+- Stream sessions: each channel's streams, numbered from 1, kept in the database (`stream_sessions`, migration
+  `0003_stream_sessions`). `rt.streams.current(channelId)` is the stream on now (or the last one); `onStreamStart` and
+  `onStreamEnd` run once per stream. Opened and closed by Joystick's start and end events, and by its stream status
+  for a start or end the bot missed. A second start within 10 minutes is the same stream; a "live" status within 10
+  minutes of an end event is taken as lagging, not a new stream; a start long after the open stream began ends that
+  one first. Removing the bot ends the channel's stream. A restart mid-stream carries on in the same stream.
+- `rt.isStreamer(channelId, username)`: whether a username is the channel's owner, as chat names them.
+
 ## 0.1.3
 
 - MIT licence.

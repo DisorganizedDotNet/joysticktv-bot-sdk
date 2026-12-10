@@ -17,6 +17,11 @@ SDK does the rest:
 - **The gateway.** Keeps the connection to Joystick open, reconnects when it drops, and turns its events into tips,
   chat messages, edited messages, viewers arriving or leaving, and stream starts and ends. Every other event Joystick
   sends (follows, subscriptions, tip goals, and whatever it adds next) reaches `onStreamEvent` with its data.
+- **Streams.** Knows whether each channel is live (Joystick's start and end events, and its stream status every
+  minute) and keeps its streams, numbered from 1, in the database: `rt.streams.current(channelId)`, with
+  `onStreamStart` and `onStreamEnd` once per stream. A restart mid-stream carries on in the same stream, and a start
+  or end the bot missed is caught up from the stream status. `rt.isStreamer(channelId, username)` tells the channel's
+  owner.
 - **Commands.** Parses `!word verb arguments`, checks who may run each verb, and calls your handler. `help`, a control
   link and an overlay link are built in.
 - **Protection.** Per-viewer cooldowns, per-channel limits, blocked viewers, a pause switch, safe handling of viewer

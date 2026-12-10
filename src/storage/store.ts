@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, isNotNull, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import type { SdkDb } from "./db";
-import { blockedUsers, channelSettings, installs, outgoingMessages, pendingEvents, seenEvents } from "./schema";
+import { blockedUsers, channelSettings, installs, outgoingMessages, pendingEvents, seenEvents, streamSessions } from "./schema";
 
 export type Install = typeof installs.$inferSelect;
 export type Tokens = Pick<Install, "accessToken" | "refreshToken" | "expiresAt">;
@@ -300,6 +300,31 @@ export function createStore(db: SdkDb, clock: Clock, channelOf: (accessToken: st
         return secret;
       },
       all: () => db.select().from(channelSettings).where(isNotNull(channelSettings.channelId)).all(),
+    },
+
+    streams: {
+      /** The channel's latest stream (open or ended), or undefined before its first. */
+      latest: (channelId: string) =>
+        db.select().from(streamSessions).where(eq(streamSessions.channelId, channelId)).orderBy(desc(streamSessions.number)).limit(1).get(),
+      /** Opens the channel's next stream at `at`. */
+      open: (channelId: string, at: number) =>
+        db
+          .insert(streamSessions)
+          .values({
+            channelId,
+            number: sql`coalesce((select max(${streamSessions.number}) from ${streamSessions} where ${streamSessions.channelId} = ${channelId}), 0) + 1`,
+            startedAt: at,
+          })
+          .returning()
+          .get(),
+      /** Ends the channel's open stream at `at`; undefined if none was open. */
+      close: (channelId: string, at: number) =>
+        db
+          .update(streamSessions)
+          .set({ endedAt: at })
+          .where(and(eq(streamSessions.channelId, channelId), isNull(streamSessions.endedAt)))
+          .returning()
+          .get(),
     },
 
     blocks: {

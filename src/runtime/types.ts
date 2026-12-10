@@ -1,3 +1,4 @@
+import type { StreamSession } from "./streams";
 import type { Elysia } from "elysia";
 import type { JoystickApi } from "../joystick/http";
 import type { BotConfig } from "./config";
@@ -107,6 +108,17 @@ export type Runtime<S extends SettingsSchema> = {
    */
   liveNow(channelId: string): boolean | null;
   /**
+   * The channel's streams, kept in the database: `rt.streams.current(channelId)` is the stream on now (`endedAt` null),
+   * or the last one, or null before the first. Numbered from 1 per channel, for anything "per stream". Opened and
+   * closed by Joystick's start and end events, and by its stream status for ones the bot didn't hear.
+   */
+  streams: { current(channelId: string): StreamSession | null };
+  /**
+   * Whether this username is the channel's owner, as their chat messages name them (case doesn't matter). False until
+   * the bot has seen chat in the channel.
+   */
+  isStreamer(channelId: string, username: string): boolean;
+  /**
    * This bot's log: one JSON line each, `rt.log.info("song.queued", "song queued", { channel, position })`.
    * Shapes, counts and ids only: never a username, chat or tip text, token or control secret.
    */
@@ -172,6 +184,13 @@ export type BotDefinition<S extends SettingsSchema, V extends Verbs = Verbs> = {
    * when it already agrees (a restart mid-stream finds its stream still open in the database).
    */
   onLiveStatus?(ctx: ChannelCtx<S>, live: boolean): void;
+  /**
+   * A stream started (see `rt.streams`): from Joystick's start event, or its stream status when the bot missed the
+   * event. Once per stream, after it is recorded. A bot restarting mid-stream doesn't get it again.
+   */
+  onStreamStart?(ctx: ChannelCtx<S>, stream: StreamSession): void;
+  /** A stream ended (from Joystick's end event, its stream status, or the bot being removed). Once per stream. */
+  onStreamEnd?(ctx: ChannelCtx<S>, stream: StreamSession): void;
   /**
    * How many more times `onTip` may be run for a tip after a run that failed or never finished: 5 by default (after 2
    * seconds, 10 seconds, 1 minute, 5 minutes and 15 minutes), at most 5. Set 0 for a handler that must never be run
