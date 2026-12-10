@@ -14,7 +14,7 @@ import { MAX_WAIT_MS } from "./runtime/outbox";
 import { createPipeline, HELP_COOLDOWN } from "./runtime/pipeline";
 import { systemClock, type Clock } from "./runtime/safety/limits";
 import { chatSafe } from "./runtime/safety/safe-text";
-import { builtInSettings, resolveSettings, type SettingsSchema, type SettingsValues } from "./runtime/settings";
+import { builtInSettings, hexColor, resolveSettings, type SettingsSchema, type SettingsValues } from "./runtime/settings";
 import type { BotDefinition, ChannelCtx, Runtime, Sender } from "./runtime/types";
 import { openDb } from "./storage/db";
 import { createStore } from "./storage/store";
@@ -79,6 +79,12 @@ function checkCommands(def: BotDefinition<any, any>) {
   if (!!def.overlayUrl !== !!def.overlaySize) throw new Error(`${def.info.slug}: overlayUrl needs overlaySize (and only then)`);
 }
 
+/** A colour setting's default must already be "#rrggbb" in lower case: caught at startup, not on the control page. */
+function checkSettings(def: BotDefinition<any, any>) {
+  for (const [key, d] of Object.entries((def.settings ?? {}) as SettingsSchema))
+    if (d.type === "color" && (typeof d.default !== "string" || hexColor(d.default) !== d.default)) throw new Error(`${def.info.slug}: setting "${key}" needs a default like "#ff3d8b"`);
+}
+
 /** Whether a URL's host is this machine or a name reserved for testing (`.localhost`, `.test`). */
 function isLocalUrl(url: string): boolean {
   try {
@@ -91,6 +97,7 @@ function isLocalUrl(url: string): boolean {
 
 export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs>(def: BotDefinition<S, V>, opts: BotOptions = {}) {
   checkCommands(def);
+  checkSettings(def);
   const config = { ...loadConfig({ dbPath: `${def.info.slug}.sqlite` }), ...opts.config };
   // The test routes let anyone who can reach the bot send it chat and tips as anybody, the streamer included. On a
   // public address that hands out every channel's control link, so they are refused there.

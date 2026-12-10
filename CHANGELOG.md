@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+- A `color` setting type: a colour picker on the control page, stored as `#rrggbb` in lower case. A value that isn't
+  one is refused when saving (with a message), a bad stored value falls back to the default, and a default that isn't
+  written that way stops the bot at startup. `hexColor` is exported for bots that check colours themselves.
+
 ## 0.1.1
 
 Durable outgoing chat, and one connection for the whole bot:

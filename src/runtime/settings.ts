@@ -21,7 +21,12 @@ export type SettingDef =
    * One line of streamer-written text (a greeting template, a list). Trusted, since only the streamer can set it,
    * but still kept to one line with no links. `pattern` (regex source, whole value) is checked when saving.
    */
-  | { type: "text"; label: string; help?: string; default: string; maxLength: number; pattern?: string; patternHelp?: string };
+  | { type: "text"; label: string; help?: string; default: string; maxLength: number; pattern?: string; patternHelp?: string }
+  /**
+   * A colour, shown on the control page as a colour picker. Always "#rrggbb", lower case: the default must be written
+   * that way too. A value that isn't one is refused when saving, and a bad stored value falls back to the default.
+   */
+  | { type: "color"; label: string; help?: string; default: string };
 
 export type SettingsSchema = Record<string, SettingDef>;
 
@@ -29,6 +34,10 @@ const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u
 
 /** A text setting as one clean line, capped at its length. */
 const oneLine = (v: string, max: number) => [...v.normalize("NFC").replace(INVISIBLE, " ").replace(/\s+/g, " ").trim()].slice(0, max).join("");
+
+const COLOR = /^#[0-9a-f]{6}$/i;
+/** A colour as "#rrggbb" in lower case, or null if it isn't one (no names, no short "#rgb", no alpha). */
+export const hexColor = (v: unknown): string | null => (typeof v === "string" && COLOR.test(v.trim()) ? v.trim().toLowerCase() : null);
 
 const textProblem = (def: Extract<SettingDef, { type: "text" }>, v: string): string | null => {
   if (hasLink(v)) return "links aren't allowed";
@@ -71,6 +80,8 @@ function coerce(def: SettingDef, v: unknown): number | boolean | string {
       return typeof v === "boolean" ? v : v === "true" ? true : v === "false" ? false : def.default;
     case "select":
       return def.options.some((o) => o.value === v) ? (v as string) : def.default;
+    case "color":
+      return hexColor(v) ?? def.default;
     case "text": {
       if (typeof v !== "string") return def.default;
       const line = oneLine(v, def.maxLength);
@@ -79,10 +90,14 @@ function coerce(def: SettingDef, v: unknown): number | boolean | string {
   }
 }
 
-/** Why a submitted value can't be saved (for the control page), or null. Only text settings can be refused. */
+/** Why a submitted value can't be saved (for the control page), or null. Only text and colour settings can be refused. */
 export function settingsError(schema: SettingsSchema, values: Record<string, unknown>): string | null {
   for (const [key, def] of Object.entries(schema)) {
     const v = values[key];
+    if (def.type === "color" && v !== undefined) {
+      if (!hexColor(v)) return `${def.label}: pick a colour (like #ff3d8b).`;
+      continue;
+    }
     if (def.type !== "text" || typeof v !== "string") continue;
     const line = oneLine(v, def.maxLength);
     if (!line) return `${def.label}: can't be empty.`;
