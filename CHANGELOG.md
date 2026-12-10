@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- A bot's control actions no longer widen its settings' type: `ctx.settings` and `rt.settingsFor` keep the bot's own
+  setting types when `control.actions` is given.
+
 ## 0.2.0
 
 Breaking. The SDK is the interface to Joystick; what a bot's commands are, and how its streamer reaches it, are the

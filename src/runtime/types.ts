@@ -84,7 +84,7 @@ export type Handlers<S extends SettingsSchema, C extends Commands> = {
  */
 export type ControlConfig<S extends SettingsSchema> = {
   /** The bot's own actions, by id (approve a dare, add a reward...). The SDK's are always there. */
-  actions?: Record<string, ActionDef<S, any, any>>;
+  actions?: Record<string, ActionDef<NoInfer<S>, any, any>>;
   /** Who may run each action (the SDK's or the bot's), overriding its default. */
   who?: Partial<Record<string, "streamer" | "mods">>;
   /**
