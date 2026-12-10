@@ -160,6 +160,12 @@ TS
     grep -q 'Tip @SomeDev' site/dist/index.html && grep -q 'https://hub.example/guide/' site/dist/index.html && grep -q 'More bots' site/dist/terms/index.html || { echo "the operator's links or tip jar are missing from the built site" >&2; exit 1; }
     grep -q 'x-control-secret' site/dist/_astro/*.js || { echo "the control page's script wasn't bundled" >&2; exit 1; }
     echo "site builds from the packaged pages"
+    # A production install (what goes into a bot's image) has the SDK and nothing of the site's build tools.
+    rm -rf node_modules
+    bun install --production >/dev/null 2>&1
+    [ -d node_modules/@disorganizeddotnet/joysticktv-bot-sdk ] || { echo "a production install is missing the SDK" >&2; exit 1; }
+    if [ -e node_modules/astro ] || [ -e node_modules/vite ]; then echo "a production install brought the site's build tools (astro, vite)" >&2; exit 1; fi
+    echo "production install: $(du -sm node_modules | cut -f1) MB, no site build tools"
   )
   rm -rf "$work"
 }
