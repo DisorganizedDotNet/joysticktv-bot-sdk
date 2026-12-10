@@ -1,0 +1,64 @@
+---
+import type { BotInfo } from "../types";
+import BotIcon from "./BotIcon.astro";
+import Layout from "./Layout.astro";
+import type { Site, Theme } from "./theme";
+
+interface Props {
+  info: BotInfo;
+  theme: Theme;
+  /** The command that whispers the streamer their control link, e.g. "!hype control". */
+  controlCommand: string;
+  /** The operator's own links (see `Site`). */
+  site?: Site;
+}
+const { info, theme, controlCommand, site = {} } = Astro.props;
+---
+
+<Layout info={info} theme={theme} site={site} title="Control" noindex>
+  <!-- The control client puts this icon in its header. -->
+  <template id="bot-icon"><BotIcon theme={theme} /></template>
+  <div id="control-root" data-control-command={controlCommand}>
+    <p class="muted" id="loading">Loading…</p>
+  </div>
+  <!-- Bot-specific sections (their scripts use controlClient() from ./theme for the bot's own actions). -->
+  <slot />
+</Layout>
+
+<script>
+  import { mountControl } from "./control-client";
+  mountControl(document.getElementById("control-root")!);
+</script>
+
+<style is:global>
+  #control-root header { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 8px; }
+  #control-root header h1 { margin: 0; font-size: 26px; font-weight: 800; }
+  .panel h3 { font-size: 18px; margin-bottom: 4px; }
+  .panel h4 { font: 600 12px var(--sans); text-transform: uppercase; letter-spacing: .08em; color: var(--muted-foreground); margin: 22px 0 4px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .row input[type="text"] { flex: 1; min-width: 160px; }
+  .field { display: grid; grid-template-columns: 1fr 140px; gap: 4px 16px; align-items: center; padding: 14px 0; border-top: 1px solid var(--border); }
+  h4 + .field { border-top: 0; }
+  .field label { font-size: 14px; font-weight: 600; }
+  .field .help { grid-column: 1 / -1; color: var(--muted-foreground); font-size: 13px; }
+  .field input[type="number"], .field select { width: 100%; }
+  .field.text { grid-template-columns: 1fr; }
+  .field.text input { width: 100%; }
+  .field input[type="checkbox"] { justify-self: end; }
+  .field.wide { grid-template-columns: 1fr; }
+  .field .label { font-size: 14px; font-weight: 600; }
+  .look-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 12px; margin-top: 6px; }
+  .look-card { display: flex; flex-direction: column; border: 2px solid var(--border); border-radius: 10px; overflow: hidden; cursor: pointer; background: var(--card, transparent); }
+  .look-card:has(input:checked) { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary); }
+  .look-card:has(input:focus-visible) { outline: 2px solid var(--ring, var(--primary)); outline-offset: 3px; }
+  .look-card .look-screen { position: relative; overflow: hidden; background: radial-gradient(120% 140% at 30% 0%, #55606e, #262d38 55%, #12151c); }
+  /* color-scheme: the preview pages don't set one, and a frame whose scheme differs from this (dark) page gets an opaque white backdrop. */
+  .look-card iframe { position: absolute; left: 0; top: 0; border: 0; transform-origin: 0 0; pointer-events: none; color-scheme: normal; }
+  .look-card .look-pick { display: flex; align-items: center; gap: 10px; padding: 10px 12px; font-size: 14px; font-weight: 600; }
+  .look-card .look-pick input { margin: 0; accent-color: var(--primary); }
+  .blocked { list-style: none; padding: 0; margin: 14px 0 0; }
+  .blocked li { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); font-family: var(--mono); font-size: 14px; }
+  .linkbox { display: flex; gap: 8px; align-items: center; margin: 8px 0 14px; }
+  .linkbox code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 10px 12px; color: var(--foreground); }
+  .panel.danger-zone { border-color: var(--destructive); }
+</style>

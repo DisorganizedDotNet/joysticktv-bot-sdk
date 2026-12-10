@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.3
+
+- **Site pages** (`/site/…`, optional, Astro): the front page, control page, installed page, terms and privacy, the
+  page layout and the styles a bot's site is built from, so a bot no longer carries its own copy. Each takes `site`:
+  the operator's own links and tip jar. See docs/site.md. `astro` is an optional peer dependency.
+- **`/cloudfront`**: `visitorIp`, a `clientIp` for a bot behind CloudFront and a reverse proxy, and
+  `keepCloudFrontRangesFresh`, which keeps CloudFront's address list current from AWS's published one.
+
 ## 0.2.2
 
 - **The channel's owner is only who Joystick names as its streamer.** Joystick's `streamer` badge doesn't mean "owns
