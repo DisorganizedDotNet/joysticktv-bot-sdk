@@ -1,7 +1,8 @@
 # A bot's site
 
 The SDK serves a bot's built static site (`webDist`) but doesn't decide what is on it. These optional parts save
-writing the common pages. They are [Astro](https://astro.build) components, so the site needs `astro` installed.
+writing the common pages. They are [Astro](https://astro.build) components, so the bot needs `astro` in its dev
+dependencies (it only builds the site: a production install doesn't bring it).
 
 ```astro
 ---
