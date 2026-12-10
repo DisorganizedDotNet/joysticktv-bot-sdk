@@ -1,90 +1,50 @@
-import { Elysia, NotFoundError, t } from "elysia";
-import { WHISPER_SCOPE } from "../runtime/pipeline";
-import { usernameShaped } from "../runtime/safety/safe-text";
-import { resolveSettings, settingsError, type SettingDef, type SettingsSchema } from "../runtime/settings";
-import type { ChannelRow } from "../storage/store";
-import type { BotDefinition, Runtime } from "../runtime/types";
+// The web transport for control: an HTTP API a page, a script or another service (a Discord bot, say) uses with a
+// channel's secret. The secret goes in a header, never the URL, so it can't end up in access logs or caches.
+import { Elysia, t } from "elysia";
+import type { Actor, ControlCore, ControlResult } from "../runtime/control";
+import type { Store } from "../storage/store";
 
-export type SettingField = SettingDef & { key: string; group: string };
+export type WebControlOptions = { path: string; header: string; page: string };
+export const DEFAULT_WEB_CONTROL: Readonly<WebControlOptions> = Object.freeze({ path: "/api/control", header: "x-control-secret", page: "/control" });
 
-/** A short, quotable form of a channel id (Joystick's ids are 64 hex characters). */
-export const supportCode = (channelId: string) => channelId.slice(0, 8).toLowerCase();
+/** The HTTP status for an action's answer. */
+export const statusOf = (r: ControlResult) =>
+  r.ok ? 200 : r.code === "not_found" ? 404 : r.code === "not_allowed" ? 403 : r.code === "failed" ? 500 : 400;
 
-/** Control pages put this in the URL where the secret would go, and send the real secret in CONTROL_HEADER. */
-export const CONTROL_PATH = "~";
-export const CONTROL_HEADER = "x-control-secret";
-
-/** The control-page API. Every route is scoped by the channel's secret link. */
-export function controlRoutes<S extends SettingsSchema>(
-  def: BotDefinition<S, any>,
-  rt: Runtime<S>,
-  fullSchema: SettingsSchema,
-  groups: Record<string, string>,
-) {
-  const find = (secret: string): ChannelRow => {
-    const row = rt.store.channels.bySecret(secret);
-    if (!row) throw new NotFoundError("Unknown control link");
-    return row;
+/**
+ * `GET <path>`: the channel's view. `POST <path>/actions/<id>` with `{ "args": { ... } }`: runs an action. Whoever holds
+ * the channel's secret acts as its streamer.
+ */
+export function webControlRoutes(o: { core: ControlCore; store: Store; options: WebControlOptions; unknownLink: string; onFailure(where: string, channelId: string): (e: unknown) => void }) {
+  const { core, store, options } = o;
+  const header = options.header.toLowerCase();
+  /** The channel the request's secret belongs to, or null (unknown secrets look exactly like a missing channel). */
+  const channelOf = (headers: Record<string, string | undefined>) => {
+    const secret = headers[header];
+    return secret ? (store.channels.bySecret(secret)?.channelId ?? null) : null;
   };
+  const actor: Actor = { role: "streamer", via: "web" };
+  // One streamer's answers: never kept by a cache in front of the bot and replayed to someone else.
+  const NO_STORE = "no-store";
+  const notFound = { ok: false as const, message: o.unknownLink, code: "not_found" as const };
 
-  const view = (row: ChannelRow) => ({
-    // The start of the channel's id, which every log line carries: a streamer quotes it in a bug report, and whoever
-    // runs the bot finds the channel with a log search.
-    supportCode: supportCode(row.channelId),
-    bot: { name: def.info.name, emoji: def.info.emoji, slug: def.info.slug, command: def.info.command },
-    channelId: row.channelId,
-    paused: row.paused,
-    canWhisper: !!row.scope?.split(/\s+/).includes(WHISPER_SCOPE),
-    blocked: rt.store.blocks.list(row.channelId),
-    fields: Object.entries(fullSchema).map(([key, d]) => ({ ...d, key, group: groups[key] ?? def.info.name })) as SettingField[],
-    values: resolveSettings(fullSchema, row.values) as Record<string, number | boolean | string>,
-    links: def.links?.(row.channelId) ?? [],
-  });
-
-  return new Elysia({ prefix: "/api/control/:secret" })
-    .get("/", ({ params }) => view(find(params.secret)))
-    .put(
-      "/paused",
-      ({ params, body }) => {
-        const row = find(params.secret);
-        rt.store.channels.setPaused(row.channelId, body.paused);
-        return view(find(params.secret));
-      },
-      { body: t.Object({ paused: t.Boolean() }) },
-    )
-    .post(
-      "/blocked",
-      ({ params, body, status }) => {
-        const row = find(params.secret);
-        // Shape only: any username-shaped name can be blocked.
-        const name = usernameShaped(body.username);
-        if (!name) return status(400, { error: "That doesn't look like a Joystick username." });
-        rt.store.blocks.add(row.channelId, name);
-        return view(row);
-      },
-      { body: t.Object({ username: t.String({ maxLength: 40 }) }) },
-    )
-    .delete("/blocked/:username", ({ params }) => {
-      const row = find(params.secret);
-      rt.store.blocks.remove(row.channelId, params.username);
-      return view(row);
+  return new Elysia({ prefix: options.path })
+    .get("/", async ({ headers, status, set }) => {
+      set.headers["cache-control"] = NO_STORE;
+      const channelId = channelOf(headers);
+      if (!channelId) return status(404, notFound);
+      const r = await core.run(channelId, actor, "view", {}, o.onFailure("control view", channelId));
+      return r.ok ? r : status(statusOf(r) as 400, r);
     })
-    .put(
-      "/settings",
-      ({ params, body, status }) => {
-        const row = find(params.secret);
-        const error = settingsError(fullSchema, body.values);
-        if (error) return status(400, { error });
-        rt.store.channels.setValues(row.channelId, resolveSettings(fullSchema, { ...row.values, ...body.values }));
-        return view(find(params.secret));
+    .post(
+      "/actions/:action",
+      async ({ headers, params, body, status, set }) => {
+        set.headers["cache-control"] = NO_STORE;
+        const channelId = channelOf(headers);
+        if (!channelId) return status(404, notFound);
+        const r = await core.run(channelId, actor, params.action, (body?.args ?? {}) as Record<string, unknown>, o.onFailure(`control ${params.action}`, channelId));
+        return r.ok ? r : status(statusOf(r) as 400, r);
       },
-      { body: t.Object({ values: t.Record(t.String(), t.Union([t.String(), t.Number(), t.Boolean()])) }) },
-    )
-    .post("/reset", ({ params }) => {
-      const row = find(params.secret);
-      return { secret: rt.store.channels.resetSecret(row.channelId) };
-    });
+      { body: t.Optional(t.Object({ args: t.Optional(t.Record(t.String(), t.Unknown())) })) },
+    );
 }
-
-/** Type for Eden clients (the control page). */
-export type ControlApi = ReturnType<typeof controlRoutes>;

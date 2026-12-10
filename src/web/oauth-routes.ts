@@ -4,14 +4,23 @@ import type { OAuth } from "../joystick/oauth";
 import type { Install, Store } from "../storage/store";
 import type { Logger } from "../telemetry/log";
 
-export function oauthRoutes(o: { oauth: OAuth; store: Store; log: Logger; onInstalled(install: Install): void }) {
+export function oauthRoutes(o: {
+  oauth: OAuth;
+  store: Store;
+  log: Logger;
+  onInstalled(install: Install): void;
+  paths: { installPath: string; callbackPath: string; installedPage: string };
+  /** Web control is on: the installed page gets the channel's control secret (in the fragment). */
+  giveSecret: boolean;
+}) {
+  const { installPath, callbackPath, installedPage } = o.paths;
   const { oauth, store, log } = o;
   return new Elysia()
-    .get("/install", ({ redirect }) => redirect(oauth.authorizeUrl(crypto.randomUUID())))
+    .get(installPath, ({ redirect }) => redirect(oauth.authorizeUrl(crypto.randomUUID())))
     .get(
-      "/callback",
+      callbackPath,
       async ({ query, redirect }) => {
-        if (query.error) return redirect(`/installed#error=${encodeURIComponent(query.error)}`);
+        if (query.error) return redirect(`${installedPage}#error=${encodeURIComponent(query.error)}`);
         if (!query.code) return redirect("/");
         // `state` isn't checked: installs started from Joystick's own install button arrive with an empty or unknown
         // state. That's safe here: a code is only useful with this bot's client secret, and redeeming someone else's code
@@ -22,13 +31,14 @@ export function oauthRoutes(o: { oauth: OAuth; store: Store; log: Logger; onInst
           if (install.channelId) store.channels.setScope(install.channelId, tokens.scope);
           o.onInstalled(install);
           log.info("install.added", "installed", { install: install.id, channel: install.channelId ?? "unknown" });
-          if (!install.channelId) return redirect("/installed");
+          if (!install.channelId) return redirect(installedPage);
           const row = store.channels.get(install.channelId);
           // The secret travels in the fragment, so it never reaches server logs.
-          return redirect(`/installed#c=${encodeURIComponent(install.channelId)}&k=${row.controlSecret}`);
+          const secret = o.giveSecret ? `&k=${row.controlSecret}` : "";
+          return redirect(`${installedPage}#c=${encodeURIComponent(install.channelId)}${secret}`);
         } catch (e) {
           log.error("install.failed", "install failed", {}, e);
-          return redirect("/installed#error=exchange");
+          return redirect(`${installedPage}#error=exchange`);
         }
       },
       { query: t.Object({ code: t.Optional(t.String()), state: t.Optional(t.String()), error: t.Optional(t.String()) }) },

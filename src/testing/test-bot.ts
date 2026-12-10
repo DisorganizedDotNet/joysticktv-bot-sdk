@@ -3,10 +3,11 @@ import type { BotConfig } from "../runtime/config";
 import type { Bot, BotOptions } from "../create-bot";
 import type { MessageKind } from "../runtime/outbox";
 import { defineCommands } from "../runtime/commands";
+import { createControlClient } from "../web/control-client";
 
 /** For test bots that don't care about commands: just a bare `!<word>` that does nothing. */
 export const minimalCommands = {
-  commands: defineCommands({ status: { what: "Status" } }, { overlay: false }),
+  commands: defineCommands({ status: { trigger: "!status", what: "Status", reply: "whisper" } }),
   handlers: { status: () => {} },
 };
 
@@ -148,7 +149,15 @@ export function testBot<B extends Bot>(make: (opts: BotOptions) => B, opts: { co
     },
     /** Lets pending whispers (Joystick API calls) finish. */
     flush: () => Bun.sleep(5),
-    /** A typed client for the bot's own HTTP API (its control routes and anything it adds). */
+    /**
+     * The channel's web control, as a page or a Discord bot would call it (through the bot's own server). Pass the
+     * bot's `control.web` path and header if it changed them.
+     */
+    control(channelId = CHANNEL, web: { path?: string; header?: string } = {}) {
+      const secret = bot.rt.store.channels.get(channelId).controlSecret;
+      return createControlClient({ secret, ...web, baseUrl: "http://bot.test", fetch: ((input: string | URL | Request, init?: RequestInit) => bot.app.handle(new Request(input, init))) as typeof fetch });
+    },
+    /** A typed client for the bot's own HTTP API (its routes and anything it adds). */
     api: treaty(bot.app) as Treaty.Create<B["app"]>,
   };
 }

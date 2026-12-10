@@ -6,8 +6,8 @@
 import { createBot, defineCommands } from "@disorganizeddotnet/joysticktv-bot-sdk";
 
 createBot({
-  info: { name: "Ping", slug: "ping", command: "ping", emoji: "🏓", operatorName: "You", contactEmail: "you@example.com" },
+  info: { name: "Ping", slug: "ping", emoji: "🏓", operatorName: "You", contactEmail: "you@example.com" },
   scopes: ["chat:read", "chat:write", "stream:read"],
-  commands: defineCommands({ status: { what: "Answers pong", reply: "chat" } }, { overlay: false }),
-  handlers: { status: (ctx) => ctx.reply("pong") },
+  commands: defineCommands({ ping: { trigger: "!ping", what: "Answers pong", reply: "chat" } }),
+  handlers: { ping: (ctx) => ctx.reply("pong") },
 }).start();

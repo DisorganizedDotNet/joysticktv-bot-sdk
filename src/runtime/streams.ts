@@ -2,21 +2,20 @@
 // start and end events and, for ones the bot didn't hear (it was restarting, or the event was lost), by Joystick's
 // stream status. A bot uses them for anything "per stream": limits, recaps, "this stream" counts.
 import type { Store } from "../storage/store";
+import type { Tuning } from "./tuning";
 
 /** One stream. `endedAt` is null while it's on. */
 export type StreamSession = { number: number; startedAt: number; endedAt: number | null };
 
-/** A second start within this long of the first is the same stream (Joystick can send more than one start-like event). */
-export const SAME_STREAM_MS = 10 * 60_000;
-/**
- * For this long after an end event, Joystick's stream status saying "live" is taken as lagging behind the end, not as a
- * new stream: its status can trail its events. A start event always counts.
- */
-export const STATUS_LAG_MS = 10 * 60_000;
 
 type Change = { started?: StreamSession; ended?: StreamSession };
 
-export function createStreams(store: Store, now: () => number) {
+/**
+ * `sameStreamMs`: a second start within this long of the first is the same stream (Joystick can send more than one
+ * start-like event). `statusLagMs`: for this long after an end event, Joystick's status saying "live" is taken as lag,
+ * not a new stream (a start event always counts).
+ */
+export function createStreams(store: Store, now: () => number, t: Pick<Tuning, "sameStreamMs" | "statusLagMs">) {
   const shape = (r: { number: number; startedAt: number; endedAt: number | null }): StreamSession => ({
     number: r.number,
     startedAt: r.startedAt,
@@ -28,11 +27,11 @@ export function createStreams(store: Store, now: () => number) {
     const latest = store.streams.latest(channelId);
     if (latest && latest.endedAt === null) {
       // Already on. A start event long after this one opened means its end was missed: that stream is over.
-      if (from === "status" || at - latest.startedAt < SAME_STREAM_MS) return {};
+      if (from === "status" || at - latest.startedAt < t.sameStreamMs) return {};
       const ended = store.streams.close(channelId, at);
       return { ended: ended && shape(ended), started: shape(store.streams.open(channelId, at)) };
     }
-    if (from === "status" && latest?.endedAt != null && at - latest.endedAt < STATUS_LAG_MS) return {};
+    if (from === "status" && latest?.endedAt != null && at - latest.endedAt < t.statusLagMs) return {};
     return { started: shape(store.streams.open(channelId, at)) };
   }
 

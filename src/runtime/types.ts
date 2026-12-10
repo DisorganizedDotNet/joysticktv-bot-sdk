@@ -2,7 +2,10 @@ import type { StreamSession } from "./streams";
 import type { Elysia } from "elysia";
 import type { JoystickApi } from "../joystick/http";
 import type { BotConfig } from "./config";
-import type { ArgsOf, CommandRow, CommandSpec, Verbs } from "./commands";
+import type { ArgsOf, CommandRow, Commands, CommandSpec } from "./commands";
+import type { ActionDef, Actor, ActionInfo, ControlResult, ControlView } from "./control";
+import type { MessageOverrides } from "./messages";
+import type { Tuning } from "./tuning";
 import type { Chat, ChatEdit, Presence, Roles, StreamEvent, Tip } from "../joystick/events";
 import type { ErrorHook } from "../telemetry/errors";
 import type { Flags } from "../telemetry/flags";
@@ -20,10 +23,8 @@ export type Role = "everyone" | "subscribers" | "mods" | "streamer";
 export type BotInfo = {
   /** Display name, e.g. "Song Queue". */
   name: string;
-  /** Short id, e.g. "songqueue": names the bot in logs and its default database file. */
+  /** Short id, e.g. "songqueue": names the bot in logs, metrics and its default database file. */
   slug: string;
-  /** The bot's one chat word: every command is `!<command> <verb>`, e.g. "song" → `!song`, `!song help`. */
-  command: string;
   emoji: string;
   operatorName: string;
   contactEmail: string;
@@ -58,11 +59,59 @@ export type CommandCtx<S extends SettingsSchema> = ChannelCtx<S> & {
   reply(text: string): void;
   /** A problem with what they asked ("goals here are 100 to 5,000"): always whispered to them (falls back to chat). */
   fail(text: string): void;
+  /**
+   * Whispers the commands this person can use (and the control actions they can run in chat), with the bot's `about`
+   * first. For a bot's own help command, if it wants one.
+   */
+  help(): void;
+  /** Whispers the channel's overlay link (the bot's `overlayUrl`) to mods and the streamer. For a bot's own command. */
+  sendOverlayLink(): void;
+  /**
+   * Whispers the channel's control link (web control must be on) to the streamer, or to a mod when the streamer allows
+   * it. Never in public chat: Joystick drops bot messages that link to a domain it hasn't allowed.
+   */
+  sendControlLink(): void;
 };
 
-/** What each verb does. Every verb in the spec needs one; `args` is typed from its declared arguments. */
-export type Handlers<S extends SettingsSchema, V extends Verbs> = {
-  [K in keyof V]: (ctx: CommandCtx<S>, args: ArgsOf<V[K]>) => void | Promise<void>;
+/** What each command does, by command id. Every command needs one; `args` is typed from its declared arguments. */
+export type Handlers<S extends SettingsSchema, C extends Commands> = {
+  [K in keyof C]: (ctx: CommandCtx<S>, args: ArgsOf<C[K]>) => void | Promise<void>;
+};
+
+/**
+ * Control, if the bot offers it: the actions a streamer (and, where allowed, mods) can run, and which transports expose
+ * them. Every part is optional.
+ */
+export type ControlConfig<S extends SettingsSchema> = {
+  /** The bot's own actions, by id (approve a dare, add a reward...). The SDK's are always there. */
+  actions?: Record<string, ActionDef<S, any, any>>;
+  /** Who may run each action (the SDK's or the bot's), overriding its default. */
+  who?: Partial<Record<string, "streamer" | "mods">>;
+  /**
+   * The web API: `GET <path>` for the channel's view, `POST <path>/actions/<id>` to run one. The channel's secret goes
+   * in a header, never the URL. Usable by a page or any HTTP client (a Discord bot, a script). `true` for the defaults.
+   */
+  web?:
+    | boolean
+    | {
+        /** Default "/api/control". */
+        path?: string;
+        /** Default "x-control-secret". */
+        header?: string;
+        /** The page the access link opens, with the secret in its fragment as `#k=`. Default "/control". */
+        page?: string;
+      };
+  /**
+   * Chat: actions as commands, `<trigger> <action> [args]` (e.g. `!dare pause`, `!dare approve 3`). The SDK's actions
+   * are `pause`, `resume`, `block`, `unblock` and `set <setting> <value>` in chat unless renamed.
+   */
+  chat?: {
+    trigger: string;
+    /** Which actions chat offers, by id. Default: every action except `view` and `access.replace`. */
+    actions?: string[];
+    /** Chat words for actions, by id, e.g. `{ "settings.set": "set" }`. */
+    names?: Partial<Record<string, string>>;
+  };
 };
 
 export type Sender = (channelId: string, msg: { kind: MessageKind; text: string; to?: string }) => void;
@@ -81,7 +130,6 @@ export type Runtime<S extends SettingsSchema> = {
    * whisper permission or if Joystick refuses.
    */
   whisper(channelId: string, username: string, text: string): Promise<boolean>;
-  controlUrl(secret: string): string;
   /**
    * Joystick's REST API with the channel's install token (refreshed when due, retried once after a 401), e.g.
    * `rt.joystickApi(channelId, "GET", "/tip-menus")`. Needs the matching OAuth scope in `scopes`.
@@ -97,8 +145,6 @@ export type Runtime<S extends SettingsSchema> = {
    * its control link and calls `onUninstall`. Resolves false if the channel has no install.
    */
   uninstall(channelId: string): Promise<boolean>;
-  /** The channel a control-page secret belongs to; throws a 404 for an unknown secret. For bot control routes. */
-  controlChannel(secret: string): string;
   /** Whether the bot is installed in this channel right now (public pages should stop serving after an uninstall). */
   isInstalled(channelId: string): boolean;
   /**
@@ -128,6 +174,20 @@ export type Runtime<S extends SettingsSchema> = {
    * default until the application sets an OpenFeature provider.
    */
   flags: Flags;
+  /** The bot's timings and limits in force (its `tuning` over the defaults). */
+  tuning: Tuning;
+  /**
+   * Control, from code: run an action for a channel as a given actor (for your own transport, e.g. a Discord bot in the
+   * same process, after it has decided who the person is and which channel they control), list the actions, or get a
+   * channel's access link when web control is on.
+   */
+  control: {
+    run(channelId: string, actor: Actor, action: string, args?: Record<string, unknown>): Promise<ControlResult>;
+    actions(): ActionInfo[];
+    view(channelId: string): ControlView;
+    /** The channel's web access link, or null when web control is off. */
+    link(channelId: string): string | null;
+  };
 };
 
 /** An overlay's Browser Source size in OBS, in pixels. */
@@ -137,7 +197,7 @@ export const overlaySizeText = (s: OverlaySize) => `${s.width} × ${s.height}`;
 
 export type AnyElysia = Elysia<any, any, any, any, any, any, any>;
 
-export type BotDefinition<S extends SettingsSchema, V extends Verbs = Verbs> = {
+export type BotDefinition<S extends SettingsSchema, C extends Commands = Commands> = {
   info: BotInfo;
   /** OAuth scopes requested at install. */
   scopes: string[];
@@ -158,14 +218,20 @@ export type BotDefinition<S extends SettingsSchema, V extends Verbs = Verbs> = {
    */
   clientIp?(headers: Headers, socketAddress: string | undefined): string;
   settings?: S;
-  /** The bot's verbs (plain data from `defineCommands`, shared with its web pages). */
-  commands: CommandSpec<V>;
-  handlers: Handlers<S, NoInfer<V>>;
-  /** Opens the `!<word> help` whisper, e.g. the rules, before the command list. */
+  /** The bot's commands (plain data from `defineCommands` or `wordCommands`, shared with its web pages). */
+  commands: CommandSpec<C>;
+  handlers: Handlers<S, NoInfer<C>>;
+  /** Control (settings, pause, blocking, the bot's own actions) and how it's reached. Leave out for none. */
+  control?: ControlConfig<S>;
+  /** Timings, limits and sizes, any subset (see `DEFAULT_TUNING`). */
+  tuning?: Partial<Tuning>;
+  /** The texts the SDK shows people, any subset (see `DEFAULT_MESSAGES`). */
+  messages?: MessageOverrides;
+  /** Opens `ctx.help()`, e.g. the rules, before the command list. */
   about?(ctx: ChannelCtx<S>): string;
-  /** The channel's OBS overlay link, whispered by `!<word> overlay`. Required when the spec says `overlay: true`. */
+  /** The channel's OBS overlay link, for `ctx.sendOverlayLink()`. */
   overlayUrl?(channelId: string): string;
-  /** The overlay's Browser Source size, whispered with its link. Required with `overlayUrl`. */
+  /** The overlay's Browser Source size, whispered with its link. */
   overlaySize?: OverlaySize;
   /** A second whisper after the overlay link, e.g. another overlay the bot offers. May carry links (it's a whisper). */
   overlayNote?(channelId: string): string;
@@ -243,6 +309,11 @@ export type BotDefinition<S extends SettingsSchema, V extends Verbs = Verbs> = {
   onUninstall?(channelId: string): void;
   /** Extra API routes (overlay data, etc.). */
   routes?(rt: Runtime<S>): AnyElysia;
-  /** Links shown on the control page, e.g. the channel's overlay. */
+  /**
+   * The first part of the bot's own public paths (e.g. "/overlay"), named in metrics and traces. Any other path is
+   * counted as "other": a path can carry ids, so it's never recorded as it is.
+   */
+  pathGroups?: string[];
+  /** Links in the control view, e.g. the channel's overlay. */
   links?(channelId: string): { label: string; url: string; help?: string }[];
 };

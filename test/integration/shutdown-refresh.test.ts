@@ -22,7 +22,7 @@ test("a refresh answered during shutdown, even seconds into it, is stored before
   const port = free.port;
   free.stop(true);
   const bot = createBot(
-    { info: { name: "Stop", slug: "stopping", command: "stop", emoji: "🛑", operatorName: "Test", contactEmail: "" }, scopes: [], ...minimalCommands },
+    { info: { name: "Stop", slug: "stopping", emoji: "🛑", operatorName: "Test", contactEmail: "" }, scopes: [], ...minimalCommands },
     {
       config: { port, dbPath: path, publicUrl: "http://localhost", clientId: "i", clientSecret: "s" },
       logSink: (level, line) => void lines.push({ level, ...JSON.parse(line) }),

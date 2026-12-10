@@ -1,18 +1,19 @@
 // Joystick's OAuth: the consent link, exchanging and refreshing tokens, asking whether a token is still good, and
 // ending an install. See https://support.joystick.tv/developer_support/.
 
+/** Joystick's REST and OAuth address, unless the bot's config says otherwise. */
 export const API = "https://api.joystick.tv";
-export const REFRESH_EARLY_MS = 24 * 60 * 60 * 1000; // refresh a day before expiry
-/** How long a call to Joystick's OAuth endpoints may take. Without a limit, one that hangs would hold up a reconnect. */
-export const OAUTH_TIMEOUT_MS = 10_000;
-/**
- * A refresh gets longer: giving up on one that Joystick then completes leaves this side holding a spent token (see
- * the gateway's `refreshUncertain`).
- */
-export const REFRESH_TIMEOUT_MS = 30_000;
 
-/** What the bot needs to act as itself: its application's credentials and where Joystick sends streamers back. */
-export type OAuthConfig = { clientId: string; clientSecret: string; publicUrl: string };
+/**
+ * What the bot needs to act as itself: its application's credentials, where Joystick sends streamers back, and
+ * Joystick's addresses.
+ */
+export type OAuthConfig = { clientId: string; clientSecret: string; publicUrl: string; joystickApiUrl?: string; joystickAuthorizeUrl?: string; callbackPath?: string };
+/**
+ * How long OAuth calls may take (a hung one would hold up a reconnect). A refresh gets longer: giving up on one that
+ * Joystick then completes leaves this side holding a spent token.
+ */
+export type OAuthTimes = { oauthTimeoutMs: number; refreshTimeoutMs: number };
 /** One install's tokens. Joystick replaces the refresh token on every refresh: always keep the newest. */
 export type Tokens = { accessToken: string; refreshToken: string; expiresAt: number };
 
@@ -74,16 +75,17 @@ export class TokenError extends Error {
 /** What Joystick's token introspection says (RFC 7662). A revoked, expired or unknown token is just `{ active: false }`. */
 export type TokenInfo = { active: boolean; client_id?: string; username?: string; exp?: number; iat?: number; sub?: string };
 
-export function createOAuth(config: OAuthConfig, scopes: string[], fetchImpl: Fetch = (url, init) => fetch(url, init)) {
-  const redirectUri = `${config.publicUrl}/callback`;
+export function createOAuth(config: OAuthConfig, scopes: string[], fetchImpl: Fetch = (url, init) => fetch(url, init), times: OAuthTimes = { oauthTimeoutMs: 10_000, refreshTimeoutMs: 30_000 }) {
+  const redirectUri = `${config.publicUrl}${config.callbackPath ?? "/callback"}`;
+  const api = config.joystickApiUrl ?? API;
   const clientHeaders = {
     Authorization: `Basic ${btoa(`${config.clientId}:${config.clientSecret}`)}`,
     "Content-Type": "application/x-www-form-urlencoded",
     Accept: "application/json",
   };
 
-  async function tokenRequest(params: Record<string, string>, timeoutMs = OAUTH_TIMEOUT_MS): Promise<TokenResult> {
-    const res = await fetchImpl(`${API}/api/oauth/token`, {
+  async function tokenRequest(params: Record<string, string>, timeoutMs = times.oauthTimeoutMs): Promise<TokenResult> {
+    const res = await fetchImpl(`${api}/api/oauth/token`, {
       method: "POST",
       headers: clientHeaders,
       body: new URLSearchParams(params),
@@ -108,16 +110,16 @@ export function createOAuth(config: OAuthConfig, scopes: string[], fetchImpl: Fe
         state,
         redirect_uri: redirectUri,
       });
-      return `https://joystick.tv/api/oauth/authorize?${p}`;
+      return `${config.joystickAuthorizeUrl ?? "https://joystick.tv/api/oauth/authorize"}?${p}`;
     },
     exchangeCode: (code: string) => tokenRequest({ grant_type: "authorization_code", code, redirect_uri: redirectUri }),
-    refresh: (refreshToken: string) => tokenRequest({ grant_type: "refresh_token", refresh_token: refreshToken }, REFRESH_TIMEOUT_MS),
+    refresh: (refreshToken: string) => tokenRequest({ grant_type: "refresh_token", refresh_token: refreshToken }, times.refreshTimeoutMs),
     /**
      * Asks Joystick whether a token (access or refresh) is still good, without using it up. Rejects if Joystick doesn't
      * answer properly, so "couldn't ask" is never mistaken for "revoked".
      */
     async introspect(token: string): Promise<TokenInfo> {
-      const res = await fetchImpl(`${API}/api/oauth/introspect`, { method: "POST", headers: clientHeaders, body: new URLSearchParams({ token }), signal: AbortSignal.timeout(OAUTH_TIMEOUT_MS) });
+      const res = await fetchImpl(`${api}/api/oauth/introspect`, { method: "POST", headers: clientHeaders, body: new URLSearchParams({ token }), signal: AbortSignal.timeout(times.oauthTimeoutMs) });
       if (!res.ok) throw new TokenError(res.status, await res.text());
       const j: any = await res.json();
       if (typeof j?.active !== "boolean") throw new Error("Joystick's token introspection answered without `active`");
@@ -125,7 +127,7 @@ export function createOAuth(config: OAuthConfig, scopes: string[], fetchImpl: Fe
     },
     /** Ends an install at Joystick: pass its refresh token and every token it has stops working. */
     async revoke(refreshToken: string): Promise<void> {
-      const res = await fetchImpl(`${API}/api/oauth/revoke`, { method: "POST", headers: clientHeaders, body: new URLSearchParams({ token: refreshToken }), signal: AbortSignal.timeout(OAUTH_TIMEOUT_MS) });
+      const res = await fetchImpl(`${api}/api/oauth/revoke`, { method: "POST", headers: clientHeaders, body: new URLSearchParams({ token: refreshToken }), signal: AbortSignal.timeout(times.oauthTimeoutMs) });
       if (!res.ok) throw new TokenError(res.status, await res.text());
     },
   };

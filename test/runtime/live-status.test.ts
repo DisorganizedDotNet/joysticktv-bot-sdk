@@ -7,7 +7,7 @@ function makeWatcher(opts: BotOptions) {
   const heard: boolean[] = [];
   const bot = createBot(
     {
-      info: { name: "Watcher", slug: "watcher", command: "watcher", emoji: "👀", operatorName: "Test", contactEmail: "" },
+      info: { name: "Watcher", slug: "watcher", emoji: "👀", operatorName: "Test", contactEmail: "" },
       scopes: ["chat:read", "chat:write", "stream:read"],
       ...minimalCommands,
       onLiveStatus: (_ctx, live) => void heard.push(live),

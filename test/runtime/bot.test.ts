@@ -1,34 +1,38 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { Elysia } from "elysia";
-import { amount, commandDocs, createBot, defineCommands, isStreamEnd, isStreamStart, JoystickApiError, length, number, optional, parseChat, percent, text, user, type BotOptions } from "../../src";
+import { action, amount, commandDocs, createBot, defineCommands, wordCommands, isStreamEnd, isStreamStart, JoystickApiError, length, number, optional, parseChat, percent, text, user, type BotOptions, createControlClient } from "../../src";
 import { minimalCommands, testBot } from "../../src/testing/test-bot";
 
 
 // A tiny bot that exercises every SDK feature.
-const echoCommands = defineCommands(
+const echoCommands = wordCommands(
+  "echo",
   {
-    status: { what: "What's going on" },
+    "": { what: "What's going on", reply: "whisper" },
+    help: { what: "Lists the commands", reply: "whisper", cooldown: 30, whilePaused: true },
     say: { what: "Repeats what you say", args: [text("words")], reply: "chat", cooldown: 10 },
     who: { what: "Shows a username", args: [user("name")], reply: "chat" },
     add: { what: "Adds an item", args: [amount("goal"), text("item")], reply: "chat" },
-    show: { what: "Shows one item", args: [number("item")] },
-    start: { what: "Starts something", who: "mods", args: [optional(length("length")), text("title")] },
-    sale: { what: "Starts a sale", who: "mods", args: [length("length"), percent("off")] },
-    modonly: { what: "Mods only", who: "mods" },
-    boss: { what: "Streamer only", who: "streamer" },
+    show: { what: "Shows one item", args: [number("item")], reply: "whisper" },
+    start: { what: "Starts something", who: "mods", args: [optional(length("length")), text("title")], reply: "whisper" },
+    sale: { what: "Starts a sale", who: "mods", args: [length("length"), percent("off")], reply: "whisper" },
+    modonly: { what: "Mods only", who: "mods", reply: "whisper" },
+    boss: { what: "Streamer only", who: "streamer", reply: "whisper" },
     oops: { what: "Always fails", reply: "chat" },
     boom: { what: "Throws", reply: "chat" },
     bid: { what: "Exempt from the channel cap", cooldown: 5, channelLimit: false, reply: "chat" },
     once: { what: "Channel cooldown", channelCooldown: 60, reply: "chat" },
+    overlay: { what: "Whispers the overlay link", who: "mods", reply: "whisper", whilePaused: true },
+    control: { what: "Whispers the control link", who: "mods", reply: "whisper", whilePaused: true },
   },
-  { overlay: true },
+  { bareId: "status", onUnmatched: "help" },
 );
 
 function makeEcho(opts: BotOptions) {
   const tips: string[] = [];
   const bot = createBot(
     {
-      info: { name: "Echo", slug: "echo", command: "echo", emoji: "🔊", operatorName: "Test", contactEmail: "" },
+      info: { name: "Echo", slug: "echo", emoji: "🔊", operatorName: "Test", contactEmail: "" },
       scopes: ["chat:read", "chat:write", "stream:read", "chat:whisper:write"],
       settings: {
         loud: { type: "boolean", label: "Shout", default: false },
@@ -51,6 +55,17 @@ function makeEcho(opts: BotOptions) {
         },
         bid: (ctx) => ctx.reply(`bid ${ctx.user.username}`),
         once: (ctx) => ctx.reply("once"),
+        help: (ctx) => ctx.help(),
+        overlay: (ctx) => ctx.sendOverlayLink(),
+        control: (ctx) => ctx.sendControlLink(),
+      },
+      control: {
+        web: true,
+        chat: { trigger: "!echo" },
+        actions: {
+          shout: action({ what: "Says something in chat", args: [text("words")], run: (ctx, { words }) => (ctx.say(`${words}`.toUpperCase()), { ok: true, message: "Shouted." }) }),
+          peek: action({ what: "Mods can look", who: "mods", readOnly: true, run: () => ({ ok: true, message: "peeked", data: { n: 1 } }) }),
+        },
       },
       about: (ctx) => `Echo repeats things${ctx.settings.loud ? " LOUDLY" : ""}.`,
       overlayUrl: (ch) => `https://bot.test/overlay?channel=${ch}`,
@@ -68,6 +83,7 @@ function makeEcho(opts: BotOptions) {
 }
 
 let t: ReturnType<typeof testBot<ReturnType<typeof makeEcho>>>;
+const createControlClientFor = (secret: string) => createControlClient({ secret, baseUrl: "http://bot.test", fetch: ((i: string, init?: RequestInit) => t.bot.app.handle(new Request(i, init))) as typeof fetch });
 beforeEach(() => {
   t = testBot(makeEcho);
 });
@@ -110,7 +126,7 @@ describe("pipeline", () => {
   test("the streamer can tune each verb's cooldown, and mod-only verbs have none", () => {
     const keys = Object.keys(t.bot.rt.settingsFor(t.CHANNEL));
     expect(keys.filter((k) => k.startsWith("cooldown:"))).toEqual(
-      ["help", "status", "say", "who", "add", "show", "oops", "boom", "bid", "once"].map((v) => `cooldown:${v}`),
+      ["status", "help", "say", "who", "add", "show", "oops", "boom", "bid", "once"].map((v) => `cooldown:${v}`),
     );
   });
 
@@ -254,7 +270,7 @@ describe("help", () => {
     expect(viewer).toContain("!echo add goal item");
     expect(viewer).not.toContain("modonly");
     expect(viewer).not.toContain("overlay");
-    expect(viewer).not.toContain("control");
+    expect(viewer).not.toContain("pause");
     expect(t.sent).toEqual([]);
 
     t.chat("mod1", "!echo help", { badges: ["mod"] });
@@ -263,24 +279,28 @@ describe("help", () => {
     expect(mod).toContain("!echo modonly");
     expect(mod).toContain("!echo start [length] title");
     expect(mod).toContain("!echo overlay");
+    expect(mod).toContain("!echo peek"); // a control action mods may run
     expect(mod).not.toContain("!echo boss");
-    expect(mod).not.toContain("control"); // mods only get the control link if the streamer allows it
+    expect(mod).not.toContain("!echo pause"); // streamer-only control actions
 
     t.chat("Host", "!echo help", { badges: ["streamer"] });
     await tick();
-    expect(t.take().join(" ")).toContain("!echo boss · !echo oops");
+    const host = t.take().join(" ");
+    expect(host).toContain("!echo boss · !echo oops");
+    expect(host).toContain("!echo pause");
+    expect(host).toContain("!echo set setting value");
   });
 
   test("long help goes out in parts", async () => {
     const many = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`verb${"abcdefghijklmnopqrstuvwxyzabcdefghijklmn"[i]}`, { what: "v", reply: "chat" as const, args: [text("something")] }]));
-    const commands = defineCommands({ status: { what: "s" }, ...many }, { overlay: false });
-    const handlers = Object.fromEntries(Object.keys(commands.verbs).map((v) => [v, () => {}]));
-    const b = testBot((opts) => createBot({ info: { name: "Many", slug: "many", command: "many", emoji: "📚", operatorName: "", contactEmail: "" }, scopes: [], commands, handlers: handlers as any }, opts));
+    const commands = wordCommands("many", { "": { what: "s", reply: "whisper" }, help: { what: "h", reply: "whisper", cooldown: 30 }, ...many }, { bareId: "status" });
+    const handlers = Object.fromEntries(Object.keys(commands.commands).map((v) => [v, v === "help" ? (ctx: any) => ctx.help() : () => {}]));
+    const b = testBot((opts) => createBot({ info: { name: "Many", slug: "many", emoji: "📚", operatorName: "", contactEmail: "" }, scopes: [], commands, handlers: handlers as any }, opts));
     b.chat("Host", "!many help", { badges: ["streamer"] });
     const parts = b.take();
     expect(parts.length).toBeGreaterThan(1);
     for (const p of parts) expect(p.length).toBeLessThanOrEqual(400);
-    expect(parts.join(" ")).toContain("!many control");
+    expect(parts.join(" ")).toContain("!many verbn something");
     expect(parts[1]).toStartWith("📚 !many");
     // Whispered parts go out one after another, so they arrive in order.
     b.allowWhispers();
@@ -291,7 +311,24 @@ describe("help", () => {
     expect(b.sent.filter((m) => m.kind === "whisper").map((m) => m.text)).toEqual(parts);
   });
 
-  test("an unknown verb, or typing the bare word's name, answers with help", () => {
+  test("tuning names and values are checked at startup", () => {
+    const make = (tuning: object) => () => testBot((opts) => createBot({ info: { name: "T", slug: "t", emoji: "t", operatorName: "", contactEmail: "" }, scopes: [], ...minimalCommands, tuning: tuning as any }, opts));
+    expect(make({ helpChunks: 3 })).toThrow("no such value");
+    expect(make({ tickMs: -1 })).toThrow("tickMs");
+    expect(make({ tipRetryMs: [1, "x"] })).toThrow("tipRetryMs");
+    expect(make({ tickMs: 500 })).not.toThrow();
+  });
+
+  test("the chunk size is the bot's tuning", () => {
+    const b = testBot((opts) => {
+      const commands = wordCommands("tiny", { "": { what: "s", reply: "chat" }, help: { what: "h", reply: "chat" } }, { bareId: "status" });
+      return createBot({ info: { name: "Tiny", slug: "tiny", emoji: "🐜", operatorName: "", contactEmail: "" }, scopes: [], commands, handlers: { status: () => {}, help: (ctx) => ctx.help() }, tuning: { helpChunkChars: 20 } }, opts);
+    });
+    b.chat("bob", "!tiny help");
+    expect(b.take()).toEqual(["🐜 Commands: !tiny", "🐜 !tiny help"]);
+  });
+
+  test("an unknown verb, or extra words after the bare word, go to onUnmatched (here: help)", () => {
     t.chat("bob", "!echo dance");
     t.advance(31);
     t.chat("alice", "!echo status");
@@ -312,10 +349,19 @@ describe("help", () => {
     t.chat("bob", "!echo dance");
     expect(t.take()).toHaveLength(1);
   });
+
+  test("without onUnmatched, words after a command that takes none are just chat", () => {
+    const b = testBot((opts) =>
+      createBot({ info: { name: "Q", slug: "q", emoji: "🤫", operatorName: "", contactEmail: "" }, scopes: [], commands: wordCommands("q", { "": { what: "s", reply: "chat" } }, { bareId: "status" }), handlers: { status: (ctx) => ctx.reply("q!") } }, opts),
+    );
+    b.chat("bob", "!q dance");
+    b.chat("alice", "!qq");
+    expect(b.take()).toEqual(["q!"]);
+  });
 });
 
 describe("overlay", () => {
-  test("!<word> overlay whispers the overlay link to the streamer and mods only", async () => {
+  test("ctx.sendOverlayLink whispers the overlay link to the streamer and mods only", async () => {
     t.allowWhispers();
     t.chat("bob", "!echo overlay");
     t.chat("mod1", "!echo overlay", { badges: ["mod"] });
@@ -327,46 +373,89 @@ describe("overlay", () => {
     t.bot.rt.store.channels.setPaused(t.CHANNEL, true);
     t.chat("Host", "!echo overlay", { badges: ["streamer"] });
     t.chat("mod1", "!echo overlay", { badges: ["mod"] });
-    expect(t.take()).toEqual([
-      "🖥️ The Echo overlay link is on your control page (!echo control).",
-      "🖥️ The Echo overlay link is on the streamer's control page (!echo control).",
-    ]);
+    expect(t.take()).toEqual(["🖥️ The Echo overlay link is on your control page.", "🖥️ The Echo overlay link is on the streamer's control page."]);
+  });
+
+  test("a bot's messages replace the SDK's", () => {
+    const b = testBot((opts) =>
+      createBot(
+        {
+          info: { name: "Ov", slug: "ov", emoji: "🖼️", operatorName: "", contactEmail: "" },
+          scopes: [],
+          commands: wordCommands("ov", { "": { what: "s", reply: "whisper", who: "mods" } }, { bareId: "status" }),
+          handlers: { status: (ctx) => ctx.sendOverlayLink() },
+          overlayUrl: () => "https://bot.test/o",
+          overlaySize: { width: 1, height: 1 },
+          messages: { overlayLinkElsewhere: ({ name }) => `Mira tu panel de ${name}.` },
+        },
+        opts,
+      ),
+    );
+    b.chat("Host", "!ov", { badges: ["streamer"] });
+    expect(b.take()).toEqual(["Mira tu panel de Ov."]);
   });
 });
 
 describe("command definitions", () => {
-  const base = { info: { name: "X", slug: "x", command: "x", emoji: "x", operatorName: "", contactEmail: "" }, scopes: [] };
+  const base = { info: { name: "X", slug: "x", emoji: "x", operatorName: "", contactEmail: "" }, scopes: [] };
 
-  test("the grammar refuses verbs it doesn't allow", () => {
-    expect(() => defineCommands({ status: { what: "s" }, help: { what: "h", reply: "chat" } }, { overlay: false })).toThrow("is built in");
-    expect(() => defineCommands({ status: { what: "s" }, Add: { what: "a", reply: "chat" } }, { overlay: false })).toThrow("lowercase");
-    expect(() => defineCommands({ status: { what: "s" }, poke: { what: "p" } }, { overlay: false })).toThrow("chat or by whisper");
-    expect(() => defineCommands({ status: { what: "s" }, add: { what: "a", reply: "chat", args: [text("t"), amount("n")] } }, { overlay: false })).toThrow("last");
-    expect(() => defineCommands({ status: { what: "s", channelCooldown: 10 } }, { overlay: false })).toThrow("channel cooldown");
-    expect(() => defineCommands({ status: { what: "s" }, board: { what: "b", channelCooldown: 10 } }, { overlay: false })).not.toThrow();
+  test("definitions are checked", () => {
+    expect(() => defineCommands({ a: { trigger: "x", what: "a", reply: "chat" } })).toThrow();
+    expect(() => defineCommands({ a: { trigger: "!a", what: "a", reply: "chat" }, b: { trigger: "!A", what: "b", reply: "chat" } })).toThrow();
+    expect(() => defineCommands({ a: { trigger: "!a", what: "a" } as any })).toThrow();
+    expect(() => defineCommands({ a: { trigger: "!a", what: "a", reply: "chat", args: [text("t"), amount("n")] } })).toThrow("last");
+    expect(() => defineCommands({ a: { trigger: "!a", what: "a", reply: "whisper", channelCooldown: 10 } })).toThrow();
+    expect(() => defineCommands({ a: { trigger: "!a", what: "a", reply: "chat", channelCooldown: 10 } })).not.toThrow();
+    expect(() => defineCommands({ "a b": { trigger: "!a", what: "a", reply: "chat" } })).toThrow();
   });
 
-  test("every verb needs a handler, and an overlay needs its link", () => {
-    const commands = defineCommands({ status: { what: "s" }, list: { what: "l" } }, { overlay: false });
-    expect(() => createBot({ ...base, commands, handlers: { status: () => {} } as any }, { config: { dbPath: ":memory:" } })).toThrow('no handler for verb "list"');
-    expect(() => createBot({ ...base, commands, handlers: { status: () => {}, list: () => {} }, overlayUrl: () => "u" }, { config: { dbPath: ":memory:" } })).toThrow("overlay");
-    // The size goes out with the link (!<word> overlay), so an overlay without one is caught at startup too.
-    const withOverlay = defineCommands({ status: { what: "s" } }, { overlay: true });
-    expect(() => createBot({ ...base, commands: withOverlay, handlers: { status: () => {} }, overlayUrl: () => "u" }, { config: { dbPath: ":memory:" } })).toThrow("overlaySize");
+  test("any trigger works, and the longest one a message starts with wins", () => {
+    const b = testBot((opts) =>
+      createBot(
+        {
+          ...base,
+          commands: defineCommands({
+            pts: { trigger: "!points", what: "p", reply: "chat" },
+            board: { trigger: "!points board", what: "b", reply: "chat" },
+            redeem: { trigger: "!redeem", what: "r", args: [text("what")], reply: "chat" },
+            q: { trigger: "?q", what: "q", reply: "chat" },
+          }),
+          handlers: { pts: (c) => c.reply("pts"), board: (c) => c.reply("board"), redeem: (c, { what }) => c.reply(`redeem ${what}`), q: (c) => c.reply("q") },
+        },
+        opts,
+      ),
+    );
+    b.chat("bob", "!points");
+    b.chat("alice", "!POINTS board");
+    b.chat("carol", "!redeem a hug");
+    b.chat("dave", "?q");
+    b.chat("erin", "!pointsboard");
+    expect(b.take()).toEqual(["pts", "board", "redeem a hug", "q"]);
+  });
+
+  test("every command needs a handler, and an overlay needs its size", () => {
+    const commands = wordCommands("x", { "": { what: "s", reply: "whisper" }, list: { what: "l", reply: "whisper" } }, { bareId: "status" });
+    expect(() => createBot({ ...base, commands, handlers: { status: () => {} } as any }, { config: { dbPath: ":memory:" } })).toThrow('"list"');
+    expect(() => createBot({ ...base, commands, handlers: { status: () => {}, list: () => {} }, overlayUrl: () => "u" }, { config: { dbPath: ":memory:" } })).toThrow("overlaySize");
+  });
+
+  test("chat control actions can't take a bot command's trigger", () => {
+    const commands = wordCommands("x", { "": { what: "s", reply: "whisper" }, pause: { what: "p", reply: "chat" } }, { bareId: "status" });
+    expect(() => createBot({ ...base, commands, handlers: { status: () => {}, pause: () => {} }, control: { chat: { trigger: "!x" } } }, { config: { dbPath: ":memory:" } })).toThrow("clashes");
   });
 
   test("the commands table comes from the same definitions", () => {
-    const rows = commandDocs("echo", echoCommands, [{ usage: "!tip <amount>", who: "Everyone", reply: "Chat", what: "Joystick's tip" }]);
+    const rows = commandDocs(echoCommands, [{ usage: "!tip <amount>", who: "everyone", reply: "chat", what: "Joystick's tip" }]);
     expect(rows.map((r) => r.usage).slice(0, 5)).toEqual(["!echo", "!echo help", "!echo say <words>", "!echo who <name>", "!echo add <goal> <item>"]);
-    expect(rows.find((r) => r.usage.startsWith("!echo start"))).toEqual({ usage: "!echo start [length] <title>", who: "Streamer & mods", reply: "Chat", what: "Starts something" });
-    expect(rows.find((r) => r.usage === "!echo boss")?.who).toBe("Streamer");
-    expect(rows.find((r) => r.usage === "!echo show <item>")?.reply).toBe("Whisper");
+    expect(rows.find((r) => r.usage.startsWith("!echo start"))).toEqual({ usage: "!echo start [length] <title>", who: "mods", reply: "whisper", what: "Starts something" });
+    expect(rows.find((r) => r.usage === "!echo boss")?.who).toBe("streamer");
+    expect(rows.find((r) => r.usage === "!echo show <item>")?.reply).toBe("whisper");
     expect(rows.slice(-3).map((r) => r.usage)).toEqual(["!echo overlay", "!echo control", "!tip <amount>"]);
   });
 });
 
 describe("control link", () => {
-  test("!<word> control whispers the link (via Joystick's API) and never posts it publicly", async () => {
+  test("ctx.sendControlLink whispers the link (via Joystick's API) and never posts it publicly", async () => {
     t.install();
     t.chat("bob", "!echo control"); // regular viewers get nothing
     t.bot.rt.store.channels.setScope(t.CHANNEL, WHISPER);
@@ -377,7 +466,7 @@ describe("control link", () => {
     await tick();
     expect(t.sent.at(-1)).toMatchObject({ kind: "whisper", to: "Host", text: `🔒 Echo control page: https://bot.test/control#k=${t.secret()}` });
     expect(t.sent.filter((m) => m.kind !== "whisper" && /https?:/.test(m.text))).toEqual([]); // nothing public with a link
-    await t.api.api.control({ secret: t.secret() }).settings.put({ values: { modsGetControlLink: true } });
+    await t.control().run("settings.set", { values: { modsGetControlLink: true } });
     t.advance(31);
     t.chat("mod1", "!echo control", { badges: ["mod"] });
     await tick();
@@ -399,54 +488,134 @@ describe("control link", () => {
     expect(t.take()).toEqual([hint]);
     expect(t.sent.filter((m) => m.kind === "whisper")).toEqual([]);
   });
+
+  test("with web control off there's no link, no access setting, and no control API", async () => {
+    const b = testBot((opts) =>
+      createBot(
+        {
+          info: { name: "Np", slug: "np", emoji: "🚫", operatorName: "", contactEmail: "" },
+          scopes: [],
+          commands: wordCommands("np", { "": { what: "s", reply: "chat" } }, { bareId: "status" }),
+          handlers: { status: (ctx) => ctx.sendControlLink() },
+          control: { chat: { trigger: "!np" } },
+        },
+        opts,
+      ),
+    );
+    b.install();
+    b.chat("Host", "!np", { badges: ["streamer"] });
+    expect(b.take()).toEqual([]);
+    expect(b.bot.rt.control.link(b.CHANNEL)).toBeNull();
+    expect(Object.keys(b.bot.rt.settingsFor(b.CHANNEL))).not.toContain("modsGetControlLink");
+    expect((await b.control().view()).ok).toBe(false);
+    // Chat control still works.
+    b.chat("Host", "!np pause", { badges: ["streamer"] });
+    await tick();
+    expect(b.take()).toEqual(["🚫 Paused."]);
+    expect(b.bot.rt.store.channels.get(b.CHANNEL).paused).toBe(true);
+  });
 });
 
-describe("control API", () => {
-  test("unknown secret is 404", async () => {
-    const r = await t.api.api.control({ secret: "nope" }).get();
-    expect(r.status).toBe(404);
+describe("control", () => {
+  test("an unknown secret is not_found", async () => {
+    const r = await createControlClientFor("nope").view();
+    expect(r).toMatchObject({ ok: false, code: "not_found" });
   });
 
-  test("view, pause, block, settings and reset", async () => {
-    const secret = t.secret();
-    const c = () => t.api.api.control({ secret });
+  test("view, pause, block, settings and replacing the access link, over the web", async () => {
+    t.install();
+    const c = t.control();
+    const v = await c.view();
+    if (!v.ok) throw new Error(v.message);
+    expect(v.data!.bot.name).toBe("Echo");
+    expect(v.data!.paused).toBe(false);
+    expect(v.data!.values).toMatchObject({ channelCommandsPerMinute: 20, "cooldown:say": 10, "cooldown:help": 30, loud: false, prefix: "say" });
+    expect(v.data!.fields.map((f) => f.key)).toContain("cooldown:say");
+    expect(v.data!.fields.map((f) => f.key)).not.toContain("cooldown:modonly");
+    expect(v.data!.links[0]?.url).toContain("overlay?channel=ch1");
+    expect(v.data!.actions.map((a) => a.id)).toEqual(["view", "settings.set", "pause", "resume", "block", "unblock", "access.replace", "shout", "peek"]);
 
-    const v = (await c().get()).data!;
-    expect(v.bot.name).toBe("Echo");
-    expect(v.paused).toBe(false);
-    expect(v.values).toMatchObject({ channelCommandsPerMinute: 20, "cooldown:say": 10, "cooldown:help": 30, loud: false, prefix: "say" });
-    expect(v.fields.map((f) => f.key)).toContain("cooldown:say");
-    expect(v.fields.map((f) => f.key)).not.toContain("cooldown:!modonly");
-    expect(v.links[0]?.url).toContain("overlay?channel=ch1");
+    expect(await c.run("pause")).toMatchObject({ ok: true, message: "Paused.", data: { paused: true } });
+    await c.run("resume");
 
-    expect((await c().paused.put({ paused: true })).data?.paused).toBe(true);
-    await c().paused.put({ paused: false });
-
-    expect((await c().blocked.post({ username: "not a name" })).status).toBe(400);
+    expect(await c.run("block", { username: "not a name" })).toMatchObject({ ok: false, code: "bad_arguments" });
     // Offensive names can still be blocked (they just can't be repeated by the bot).
-    expect((await c().blocked.post({ username: "fuckface" })).status).toBe(200);
-    await c().blocked({ username: "fuckface" }).delete();
-    expect((await c().blocked.post({ username: "@Spammer" })).data?.blocked.map((b) => b.username)).toEqual(["Spammer"]);
+    expect((await c.run("block", { username: "fuckface" })).ok).toBe(true);
+    await c.run("unblock", { username: "fuckface" });
+    const blocked = await c.run("block", { username: "@Spammer" });
+    expect(blocked.ok && (blocked.data as any).blocked.map((b: any) => b.username)).toEqual(["Spammer"]);
     t.chat("spammer", "!echo say hi");
     expect(t.take()).toEqual([]);
-    expect((await c().blocked({ username: "spammer" }).delete()).data?.blocked).toEqual([]);
+    await c.run("unblock", { username: "spammer" });
 
-    const s = await c().settings.put({ values: { loud: true, prefix: "yell", channelCommandsPerMinute: 9999, bogus: 1 } });
-    expect(s.data?.values).toMatchObject({ loud: true, prefix: "yell", channelCommandsPerMinute: 120 });
-    expect(s.data?.values).not.toHaveProperty("bogus");
+    expect(await c.run("settings.set", { values: { loud: true, bogus: 1 } })).toMatchObject({ ok: false, code: "bad_arguments" });
+    const s = await c.run("settings.set", { values: { loud: true, prefix: "yell" } });
+    expect(s.ok && (s.data as any).values).toMatchObject({ loud: true, prefix: "yell" });
     t.chat("bob", "!echo say hi");
     expect(t.take()).toEqual(["yell: HI"]);
 
-    const reset = (await c().reset.post()).data!;
-    expect(reset.secret).not.toBe(secret);
-    expect((await c().get()).status).toBe(404);
-    expect((await t.api.api.control({ secret: reset.secret }).get()).status).toBe(200);
+    const reset = await c.run("access.replace");
+    if (!reset.ok) throw new Error(reset.message);
+    const { secret, url } = reset.data as { secret: string; url: string };
+    expect(url).toBe(`https://bot.test/control#k=${secret}`);
+    expect((await c.view()).ok).toBe(false); // the old secret is dead
+    expect((await t.control().view()).ok).toBe(true);
+  });
+
+  test("a bot's own actions: arguments checked, roles applied, failures contained", async () => {
+    t.install();
+    const c = t.control();
+    expect(await c.run("shout", { words: "hey" })).toMatchObject({ ok: true, message: "Shouted." });
+    expect(t.take()).toEqual(["HEY"]);
+    expect(await c.run("shout", {})).toMatchObject({ ok: false, code: "bad_arguments" });
+    expect(await c.run("nope")).toMatchObject({ ok: false, code: "not_found" });
+
+    // In process, as a Discord bot running alongside would: its own idea of who's acting.
+    const mod = { role: "mod" as const, name: "m", via: "discord" };
+    expect(await t.bot.rt.control.run(t.CHANNEL, mod, "peek")).toMatchObject({ ok: true, data: { n: 1 } });
+    expect(await t.bot.rt.control.run(t.CHANNEL, mod, "pause")).toMatchObject({ ok: false, code: "not_allowed" });
+    expect(await t.bot.rt.control.run("not-installed", { role: "streamer", via: "discord" }, "view")).toMatchObject({ ok: false, code: "not_found" });
+    expect(t.bot.rt.control.actions().find((a) => a.id === "peek")).toMatchObject({ who: "mods", readOnly: true, builtIn: false });
+  });
+
+  test("in chat: the streamer runs any action, mods only theirs, viewers none; replies go out even while paused", async () => {
+    t.install();
+    t.chat("bob", "!echo pause");
+    t.chat("mod1", "!echo pause", { badges: ["mod"] });
+    expect(t.take()).toEqual([]);
+    expect(t.bot.rt.store.channels.get(t.CHANNEL).paused).toBe(false);
+
+    t.chat("Host", "!echo pause", { badges: ["streamer"] });
+    await tick();
+    expect(t.take()).toEqual(["🔊 Paused."]);
+    t.chat("bob", "!echo say hi");
+    expect(t.take()).toEqual([]);
+    t.chat("Host", "!echo resume", { badges: ["streamer"] });
+    await tick();
+    expect(t.take()).toEqual(["🔊 Resumed."]);
+
+    t.chat("Host", "!echo set loud on", { badges: ["streamer"] });
+    t.chat("Host", "!echo set say_cooldown 5", { badges: ["streamer"] });
+    t.chat("Host", "!echo set cooldown:say 30", { badges: ["streamer"] });
+    await tick();
+    expect((t.bot.rt.settingsFor(t.CHANNEL) as Record<string, unknown>)["cooldown:say"]).toBe(30);
+    expect((t.bot.rt.settingsFor(t.CHANNEL) as Record<string, unknown>).loud).toBe(true);
+    expect(t.take()).toEqual(["🔊 Saved.", "🔊 There's no setting \"say_cooldown\".", "🔊 Saved."]);
+
+    t.chat("Host", "!echo block @Troll", { badges: ["streamer"] });
+    await tick();
+    expect(t.take()).toEqual(["🔊 Blocked Troll."]);
+    expect(t.bot.rt.store.blocks.has(t.CHANNEL, "troll")).toBe(true);
+
+    t.chat("mod1", "!echo peek", { badges: ["mod"] });
+    await tick();
+    expect(t.take()).toEqual(["🔊 peeked"]);
   });
 
   test("bot routes and health", async () => {
     t.tip("bob", 5);
     expect(await (await t.bot.app.handle(new Request("http://bot.test/api/tips"))).json()).toEqual(["bob:5"]);
-    expect((await t.api.health.get()).data).toMatchObject({ ok: true, bot: "echo" });
+    expect(await (await t.bot.app.handle(new Request("http://bot.test/health"))).json()).toMatchObject({ ok: true, bot: "echo" });
   });
   test("/health carries a build id that stays the same while the bot runs (overlays reload when it changes)", async () => {
     const get = async () => (await (await t.bot.app.handle(new Request("http://bot.test/health"))).json()) as { build: unknown };
@@ -462,7 +631,7 @@ describe("event hooks", () => {
     const b = testBot((opts) =>
       createBot(
         {
-          info: { name: "Hooks", slug: "hooks", command: "hooks", emoji: "🪝", operatorName: "T", contactEmail: "" },
+          info: { name: "Hooks", slug: "hooks", emoji: "🪝", operatorName: "T", contactEmail: "" },
           scopes: [],
           ...minimalCommands,
           onChat: (_c, chat) => seen.push(`chat:${chat.username}`),
@@ -514,12 +683,13 @@ describe("text settings", () => {
   function makeText(opts: BotOptions) {
     return createBot(
       {
-        info: { name: "Text", slug: "text", command: "text", emoji: "📝", operatorName: "T", contactEmail: "" },
+        info: { name: "Text", slug: "text", emoji: "📝", operatorName: "T", contactEmail: "" },
         scopes: [],
         settings: {
           greeting: { type: "text", label: "Greeting", default: "Hi {user}!", maxLength: 20, pattern: ".*\\{user\\}.*", patternHelp: "include {user}" },
         },
         ...minimalCommands,
+        control: { web: true },
       },
       opts,
     );
@@ -527,19 +697,18 @@ describe("text settings", () => {
 
   test("saved as one clean line; links and pattern misses are refused with a message", async () => {
     const b = testBot(makeText);
-    const c = () => b.api.api.control({ secret: b.secret() });
-    expect((await c().get()).data?.values.greeting).toBe("Hi {user}!");
+    b.install();
+    const c = b.control();
+    const values = async () => ((await c.view()) as any).data.values;
+    const set = (v: unknown) => c.run("settings.set", { values: { greeting: v } });
+    expect((await values()).greeting).toBe("Hi {user}!");
 
-    const ok = await c().settings.put({ values: { greeting: "  Yo\n {user}\u200b   welcome to the party" } });
-    expect(ok.data?.values.greeting).toBe("Yo {user} welcome to");
+    const ok = await set("  Yo\n {user}\u200b   welcome to the party");
+    expect((ok as any).data.values.greeting).toBe("Yo {user} welcome to");
 
-    const link = await c().settings.put({ values: { greeting: "{user} see x.com" } });
-    expect(link.status).toBe(400);
-    expect((link.error?.value as { error: string }).error).toBe("Greeting: links aren't allowed.");
-
-    const miss = await c().settings.put({ values: { greeting: "hello" } });
-    expect((miss.error?.value as { error: string }).error).toBe("Greeting: include {user}.");
-    expect((await c().get()).data?.values.greeting).toBe("Yo {user} welcome to");
+    expect(await set("{user} see x.com")).toEqual({ ok: false, message: "Greeting: links aren't allowed.", code: "bad_arguments" });
+    expect(await set("hello")).toMatchObject({ message: "Greeting: include {user}." });
+    expect((await values()).greeting).toBe("Yo {user} welcome to");
 
     // A bad stored value falls back to the default.
     b.bot.rt.store.channels.setValues(b.CHANNEL, { greeting: "www.spam.example" });
@@ -551,27 +720,30 @@ describe("colour settings", () => {
   const makeColor = (accent = "#ff3d8b") => (opts: BotOptions) =>
     createBot(
       {
-        info: { name: "Color", slug: "color", command: "color", emoji: "🎨", operatorName: "T", contactEmail: "" },
+        info: { name: "Color", slug: "color", emoji: "🎨", operatorName: "T", contactEmail: "" },
         scopes: [],
         settings: { accent: { type: "color", label: "Accent", default: accent } },
         ...minimalCommands,
+        control: { web: true },
       },
       opts,
     );
 
   test("saved as lower-case #rrggbb; anything else is refused with a message", async () => {
     const b = testBot(makeColor());
-    const c = () => b.api.api.control({ secret: b.secret() });
-    expect((await c().get()).data?.values.accent).toBe("#ff3d8b");
-    expect((await c().settings.put({ values: { accent: " #00AAff " } })).data?.values.accent).toBe("#00aaff");
-    for (const bad of ["red", "#abc", "#00aaff80", "00aaff", "#gg0000", "", "url(x)", 5, true]) {
-      const r = await c().settings.put({ values: { accent: bad } });
-      expect([bad, r.status]).toEqual([bad, 400]);
-      expect((r.error?.value as { error: string }).error).toBe("Accent: pick a colour (like #ff3d8b).");
+    b.install();
+    const c = b.control();
+    const values = async () => ((await c.view()) as any).data.values;
+    const set = (values: Record<string, unknown>) => c.run("settings.set", { values });
+    expect((await values()).accent).toBe("#ff3d8b");
+    expect(((await set({ accent: " #00AAff " })) as any).data.values.accent).toBe("#00aaff");
+    for (const bad of ["red", "#abc", "#00aaff80", "#gg0000", "", "url(x)", 5, true]) {
+      const r = await set({ accent: bad });
+      expect([bad, r] as unknown[]).toEqual([bad, { ok: false, message: "Accent: pick a colour (like #ff3d8b).", code: "bad_arguments" }]);
     }
-    expect((await c().get()).data?.values.accent).toBe("#00aaff");
+    expect((await values()).accent).toBe("#00aaff");
     // Saving other settings leaves it alone.
-    expect((await c().settings.put({ values: { channelCommandsPerMinute: 30 } })).data?.values.accent).toBe("#00aaff");
+    expect(((await set({ channelCommandsPerMinute: 30 })) as any).data.values.accent).toBe("#00aaff");
     // A bad stored value falls back to the default.
     b.bot.rt.store.channels.setValues(b.CHANNEL, { accent: "javascript:alert(1)" });
     expect(b.bot.rt.settingsFor(b.CHANNEL).accent).toBe("#ff3d8b");
@@ -736,12 +908,30 @@ test("mods skip cooldowns but can't flood: 20 uses of a command per minute each"
   expect(t.take()).toHaveLength(1);
 });
 
-test("control API takes the secret from a header, so it never has to be in a URL", async () => {
-  const get = (secret: string, headers: Record<string, string> = {}) =>
-    t.bot.app.handle(new Request(`http://bot.test/api/control/${secret}/`, { headers }));
-  expect((await get("~", { "x-control-secret": t.secret() })).status).toBe(200);
-  expect((await get("~", { "x-control-secret": "wrong" })).status).toBe(404);
-  expect((await get("~")).status).toBe(404);
+test("the control API takes the secret from a header, so it never has to be in a URL, and is never cached", async () => {
+  t.install();
+  const get = (headers: Record<string, string> = {}) => t.bot.app.handle(new Request("http://bot.test/api/control", { headers }));
+  const ok = await get({ "x-control-secret": t.secret() });
+  expect(ok.status).toBe(200);
+  expect(ok.headers.get("cache-control")).toBe("no-store");
+  expect((await get({ "x-control-secret": "wrong" })).status).toBe(404);
+  expect((await get()).status).toBe(404);
+  const post = await t.bot.app.handle(new Request("http://bot.test/api/control/actions/pause", { method: "POST", headers: { "x-control-secret": t.secret(), "content-type": "application/json" }, body: "{}" }));
+  expect(post.status).toBe(200);
+  expect(post.headers.get("cache-control")).toBe("no-store");
+});
+
+test("the web path, header and page are the bot's to choose", async () => {
+  const b = testBot((opts) =>
+    createBot(
+      { info: { name: "W", slug: "w", emoji: "🌐", operatorName: "", contactEmail: "" }, scopes: [], ...minimalCommands, control: { web: { path: "/x/ctl", header: "x-key", page: "/manage" } } },
+      opts,
+    ),
+  );
+  b.install();
+  expect((await b.control(b.CHANNEL, { path: "/x/ctl", header: "x-key" }).view()).ok).toBe(true);
+  expect((await b.control().view()).ok).toBe(false);
+  expect(b.bot.rt.control.link(b.CHANNEL)).toBe(`https://bot.test/manage#k=${b.secret()}`);
 });
 
 describe("hardening, round 3", () => {
@@ -768,12 +958,14 @@ describe("hardening, round 3", () => {
 describe("control link, round 5", () => {
   test("a blocked mod never gets the link, even when mods are allowed", async () => {
     t.bot.rt.store.channels.setScope(t.CHANNEL, "chat:read chat:write chat:whisper:write");
-    await t.api.api.control({ secret: t.secret() }).settings.put({ values: { modsGetControlLink: true } });
+    t.install();
+    await t.control().run("settings.set", { values: { modsGetControlLink: true } });
     t.bot.rt.store.blocks.add(t.CHANNEL, "badmod");
     t.chat("badmod", "!echo control", { badges: ["mod"] });
     expect(t.sent.filter((m) => m.kind === "whisper")).toEqual([]);
   });
   test("the control-page hint still goes out while paused", () => {
+    t.install();
     t.bot.rt.store.channels.setPaused(t.CHANNEL, true);
     t.chat("Host", "!echo control", { badges: ["streamer"] });
     expect(t.take().at(-1)).toContain("Bot Marketplace");
@@ -781,7 +973,7 @@ describe("control link, round 5", () => {
 });
 
 test("an unknown control link answers in JSON, so pages can tell it from a proxy's 404", async () => {
-  const r = await t.bot.app.handle(new Request("http://localhost/api/control/~/", { headers: { "x-control-secret": "nope" } }));
+  const r = await t.bot.app.handle(new Request("http://localhost/api/control", { headers: { "x-control-secret": "nope" } }));
   expect(r.status).toBe(404);
-  expect(await r.json()).toMatchObject({ unknownLink: true });
+  expect(await r.json()).toEqual({ ok: false, message: "Unknown control link.", code: "not_found" });
 });

@@ -3,9 +3,10 @@ import { resolve, sep } from "node:path";
 
 /**
  * Serves a built static site (written for Astro's output, whose hashed assets live in /_astro/). `/a/b` tries `a/b`, `a/b/index.html` and `a/b.html`.
- * `/control` (and old `/control/<secret>` links) serve the control page; its script reads the secret from the fragment.
+ * `controlPage` (with web control on) is served with no caching and no referrer: the page it opens carries a channel's
+ * secret in its fragment, which its script reads.
  */
-export function staticSite(dist: string | undefined) {
+export function staticSite(dist: string | undefined, controlPage: string | null = null) {
   const root = dist ? resolve(dist) : null;
 
   const find = async (path: string) => {
@@ -31,17 +32,18 @@ export function staticSite(dist: string | undefined) {
   const cache = (path: string) =>
     path.startsWith("/_astro/") ? "public, max-age=31536000, immutable" : "public, max-age=60";
 
-  const controlPage = async ({ set }: { set: { headers: Record<string, string | number> } }) => {
-    const file = await find("/control");
+  const serveControl = async ({ set }: { set: { headers: Record<string, string | number> } }) => {
+    const file = await find(controlPage!);
     if (!file) return notFound();
     set.headers["cache-control"] = "no-store";
     set.headers["referrer-policy"] = "no-referrer";
     return file;
   };
 
-  return new Elysia()
-    // Control links are /control#k=<secret>: the secret rides in the fragment, which browsers never send to a server.
-    .get("/control", controlPage)
+  const app = new Elysia();
+  // Control links are <page>#k=<secret>: the secret rides in the fragment, which browsers never send to a server.
+  if (controlPage) app.get(controlPage, serveControl);
+  return app
     .get("/*", async ({ params, set }) => {
       let path: string;
       try {

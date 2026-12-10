@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { createBot, defineCommands, text, type BotOptions } from "../../src";
+import { createBot, defineCommands, wordCommands, text, type BotOptions } from "../../src";
 import { loadConfig } from "../../src/runtime/config";
 import { Gateway, STALE_MS, type GatewayInstall } from "../../src/joystick/gateway";
 import type { OAuth } from "../../src/joystick/oauth";
@@ -83,9 +83,9 @@ test("info goes to stdout's level, warn and error to theirs; child loggers add f
 function makeBot(opts: BotOptions) {
   return createBot(
     {
-      info: { name: "Echo", slug: "echo", command: "echo", emoji: "🔊", operatorName: "Test", contactEmail: "" },
+      info: { name: "Echo", slug: "echo", emoji: "🔊", operatorName: "Test", contactEmail: "" },
       scopes: ["chat:read", "chat:write"],
-      commands: defineCommands({ status: { what: "Status" }, say: { what: "Repeats", args: [text("words")], reply: "chat" }, boom: { what: "Throws", reply: "chat" } }, { overlay: false }),
+      commands: wordCommands("echo", { "": { what: "Status", reply: "whisper" }, say: { what: "Repeats", args: [text("words")], reply: "chat" }, boom: { what: "Throws", reply: "chat" } }, { bareId: "status" }),
       handlers: {
         status: () => {},
         say: (ctx, { words }) => ctx.reply(`${words}`),
@@ -123,7 +123,7 @@ test("handler errors and the heartbeat are logged with counts and ids, never use
 
   const failed = lines.map((l) => ({ level: l.level, f: parse(l.line) })).find((l) => l.f.event === "handler.failed")!;
   expect(failed.level).toBe("error");
-  expect(failed.f).toMatchObject({ bot: "echo", channel: t.CHANNEL, where: "!echo boom", err: "Error: kaboom" });
+  expect(failed.f).toMatchObject({ bot: "echo", channel: t.CHANNEL, where: "command:boom", err: "Error: kaboom" });
   expect(failed.f.stack).toContain("at ");
 
   const shapes = lines.map((l) => parse(l.line)).filter((f) => f.event === "event.shape");

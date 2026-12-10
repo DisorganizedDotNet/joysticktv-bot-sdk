@@ -7,7 +7,7 @@ import { minimalCommands } from "../../src/testing";
 const [path, name, mode, ms] = [process.argv[2]!, process.argv[3]!, process.argv[4]!, Number(process.argv[5])];
 const bot = createBot(
   {
-    info: { name: "Worker", slug: "worker", command: "worker", emoji: "👷", operatorName: "Test", contactEmail: "" },
+    info: { name: "Worker", slug: "worker", emoji: "👷", operatorName: "Test", contactEmail: "" },
     scopes: [],
     ...minimalCommands,
     onTip:

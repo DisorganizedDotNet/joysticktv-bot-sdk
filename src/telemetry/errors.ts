@@ -10,10 +10,10 @@ export type ErrorHook = (err: unknown, context: ErrorContext) => void | Promise<
  * Wraps a hook so that it can never hurt the bot: not by throwing, and not by returning a promise that rejects (an
  * unhandled rejection ends the process). A hook that fails is reported in the log, at most once a minute.
  */
-export function safeErrorHook(hook: ErrorHook | undefined, log?: Logger): ErrorHook {
+export function safeErrorHook(hook: ErrorHook | undefined, log?: Logger, reportEveryMs = 60_000): ErrorHook {
   let lastReported = 0;
   const report = (e: unknown) => {
-    if (!log || Date.now() - lastReported < 60_000) return;
+    if (!log || Date.now() - lastReported < reportEveryMs) return;
     lastReported = Date.now();
     log.error("error_hook.failed", "the onError hook itself failed: errors may not be reaching your error tracker", {}, e);
   };
