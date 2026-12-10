@@ -659,8 +659,10 @@ describe("chat parsing", () => {
   test("chat carries the channel owner's name when Joystick sends it", () => {
     const chat = parseChat({ type: "new_message", channel_id: "c", data: { author: { username: "amy", badges: [] }, streamer: { username: "HostName" }, text: "hi" } });
     expect(chat?.streamer).toBe("HostName");
-    const own = parseChat({ type: "new_message", channel_id: "c", data: { author: { username: "Owner", badges: ["streamer"] }, text: "hi" } });
-    expect(own?.streamer).toBe("Owner");
+    // The streamer badge alone names nobody: with no streamer on the message, there is no owner to report.
+    const badge = parseChat({ type: "new_message", channel_id: "c", data: { author: { username: "Owner", badges: ["streamer"] }, text: "hi" } });
+    expect(badge?.streamer).toBeUndefined();
+    expect(badge?.roles.streamer).toBe(false);
     const none = parseChat({ type: "new_message", channel_id: "c", data: { author: { username: "amy", badges: [] }, text: "hi" } });
     expect(none?.streamer).toBeUndefined();
   });
@@ -676,6 +678,8 @@ describe("chat parsing", () => {
     expect(parseChat(ev("somebot", { ...off, bot: true }))?.roles.bot).toBe(true);
     // The owner is the streamer even if the streamer flag is missing.
     expect(parseChat(ev("TheStreamer", off))?.roles.streamer).toBe(true);
+    // And the flag alone doesn't make an owner: a streamer chatting in someone else's channel carries it too.
+    expect(parseChat(ev("AnotherStreamer", { ...off, streamer: true }))?.roles).toEqual({ streamer: false, mod: false, subscriber: false, bot: false });
   });
 });
 

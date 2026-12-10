@@ -62,6 +62,12 @@ A tip is written to `pending_events` before your `onTip` runs and removed when i
   counted.
 - **A handler that never finishes** holds its tip for two minutes, then the tip is started again; every start counts
   towards the limit.
+- **Typed tip messages.** What a viewer types after `!tip <amount>` is not in Joystick's tip event, only in their own
+  chat line. A bot that sets `typedTipMessages: true` gets it as `tip.message`: a tip that arrives without a message is
+  stored and held for up to 5 seconds (`typedTipWaitMs`) for the tipper's `!tip <amount> <message>` line (same channel,
+  viewer and amount; either may arrive first), then handled without one. A restart during the wait doesn't lose the
+  tip: it is handled, without the message, once the bot is back. Tip-menu purchases carry their item's title and never
+  wait.
 - **Several copies of a bot on one database** (during an overlapping restart, or by mistake) each take different tips:
   a tip is run by one of them at a time.
 - **A tip taken in just before the process stopped** is run when it starts again. If the database can't store a tip

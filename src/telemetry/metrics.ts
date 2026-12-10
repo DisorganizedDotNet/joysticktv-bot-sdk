@@ -8,7 +8,7 @@ import { metrics, type Attributes, type ObservableResult } from "@opentelemetry/
 import { INSTRUMENTATION } from "./tracing";
 
 /** What became of a command a viewer typed. */
-export type CommandOutcome = "ran" | "help" | "bad_arguments" | "blocked" | "paused" | "not_allowed" | "cooldown" | "channel_limit" | "mod_limit";
+export type CommandOutcome = "ran" | "bad_arguments" | "blocked" | "paused" | "not_allowed" | "cooldown" | "channel_limit" | "mod_limit";
 
 /** Numbers read when metrics are collected, not counted as they happen. */
 export type Gauges = { installs(): number; connected(): number; queued(): number };

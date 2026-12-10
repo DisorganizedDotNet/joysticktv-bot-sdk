@@ -30,6 +30,11 @@ export type Tuning = {
   tipsParkedMax: number;
   /** How long a tip whose bot has no tip handler waits before it is tried again. */
   tipNoHandlerRetryMs: number;
+  /**
+   * With `typedTipMessages`: how long a tip that came without a message waits for the tipper's `!tip` chat line, and
+   * how long such a line waits for its tip.
+   */
+  typedTipWaitMs: number;
   /** Tips given up on are kept this long, then deleted. */
   tipsAbandonedKeepMs: number;
 
@@ -133,6 +138,7 @@ export const DEFAULT_TUNING: Readonly<Tuning> = Object.freeze({
   tipHandlerTimeoutMs: 120_000,
   tipsParkedMax: 1000,
   tipNoHandlerRetryMs: 3_600_000,
+  typedTipWaitMs: 5_000,
   tipsAbandonedKeepMs: 30 * 86_400_000,
 
   outboxMaxWaitMs: MAX_WAIT_MS,
