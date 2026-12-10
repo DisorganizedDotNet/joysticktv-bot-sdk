@@ -547,6 +547,41 @@ describe("text settings", () => {
   });
 });
 
+describe("colour settings", () => {
+  const makeColor = (accent = "#ff3d8b") => (opts: BotOptions) =>
+    createBot(
+      {
+        info: { name: "Color", slug: "color", command: "color", emoji: "🎨", operatorName: "T", contactEmail: "" },
+        scopes: [],
+        settings: { accent: { type: "color", label: "Accent", default: accent } },
+        ...minimalCommands,
+      },
+      opts,
+    );
+
+  test("saved as lower-case #rrggbb; anything else is refused with a message", async () => {
+    const b = testBot(makeColor());
+    const c = () => b.api.api.control({ secret: b.secret() });
+    expect((await c().get()).data?.values.accent).toBe("#ff3d8b");
+    expect((await c().settings.put({ values: { accent: " #00AAff " } })).data?.values.accent).toBe("#00aaff");
+    for (const bad of ["red", "#abc", "#00aaff80", "00aaff", "#gg0000", "", "url(x)", 5, true]) {
+      const r = await c().settings.put({ values: { accent: bad } });
+      expect([bad, r.status]).toEqual([bad, 400]);
+      expect((r.error?.value as { error: string }).error).toBe("Accent: pick a colour (like #ff3d8b).");
+    }
+    expect((await c().get()).data?.values.accent).toBe("#00aaff");
+    // Saving other settings leaves it alone.
+    expect((await c().settings.put({ values: { channelCommandsPerMinute: 30 } })).data?.values.accent).toBe("#00aaff");
+    // A bad stored value falls back to the default.
+    b.bot.rt.store.channels.setValues(b.CHANNEL, { accent: "javascript:alert(1)" });
+    expect(b.bot.rt.settingsFor(b.CHANNEL).accent).toBe("#ff3d8b");
+  });
+
+  test("a default that isn't lower-case #rrggbb stops the bot at startup", () => {
+    for (const bad of ["#FF3D8B", "pink", "#f3b", null as unknown as string]) expect(() => testBot(makeColor(bad))).toThrow(/needs a default like "#ff3d8b"/);
+  });
+});
+
 describe("live status", () => {
   const jwt = (channel_id: string) => `x.${Buffer.from(JSON.stringify({ channel_id })).toString("base64url")}.y`;
   const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });

@@ -7,7 +7,7 @@ export { loadConfig, num, type BotConfig } from "./runtime/config";
 export { eventData, isStreamEnd, isStreamStart, liveChange, parseChat, parseChatEdit, parsePresence, parseStreamEvent, parseTip, parseUninstall, type Chat, type ChatEdit, type Presence, type Roles, type StreamEvent, type StreamEventData, type Tip } from "./joystick/events";
 export { safeText, streamerText, asUsername, usernameShaped, hasLink, ViewerInput, chatSafe } from "./runtime/safety/safe-text";
 export { Cooldowns, WindowLimiter, systemClock, type Clock } from "./runtime/safety/limits";
-export { builtInSettings, resolveSettings, settingsError, type SettingDef, type SettingsSchema, type SettingsValues } from "./runtime/settings";
+export { builtInSettings, hexColor, resolveSettings, settingsError, type SettingDef, type SettingsSchema, type SettingsValues } from "./runtime/settings";
 export { createLogger, type Logger, type LogFields, type LogSink } from "./telemetry/log";
 export { Outbox, type MessageKind, type Outgoing } from "./runtime/outbox";
 export type { ControlApi, SettingField } from "./web/control";
