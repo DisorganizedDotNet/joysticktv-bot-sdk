@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.5
+
+- The terms page says the bot only sees that a tip happened and never receives or holds tokens or money.
+
 ## 0.2.4
 
 - `astro` is no longer a peer dependency. As one (even optional), a production install of a bot brought Astro and
