@@ -1,0 +1,125 @@
+---
+import type { BotInfo } from "../types";
+import Layout from "./Layout.astro";
+import type { Site, Theme } from "./theme";
+
+interface Props {
+  kind: "terms" | "privacy";
+  info: BotInfo;
+  theme: Theme;
+  /** One sentence: what the bot does, e.g. "When viewers tip, their virtual banana grows." */
+  summary: string;
+  /** What the game's scores mean, e.g. "Banana sizes and leaderboards". */
+  gameThings: string;
+  /** What the bot stores about viewers, one item per line. */
+  viewerData: string[];
+  /** What viewers can see publicly. */
+  publicInfo: string;
+  /** How long game data is kept. */
+  retention: string;
+  /** The operator's own links (see `Site`). */
+  site?: Site;
+}
+// Bump when the wording below changes.
+const EFFECTIVE = "December 10, 2026";
+const { kind, info, theme, summary, gameThings, viewerData, publicInfo, retention, site = {} } = Astro.props;
+const contact = info.contactEmail;
+---
+
+<Layout info={info} theme={theme} site={site} title={kind === "terms" ? "Terms of Service" : "Privacy Policy"}>
+  <article class="legal">
+    {kind === "terms" ? (
+      <>
+        <h1>Terms of Service</h1>
+        <p class="muted">Effective {EFFECTIVE}</p>
+        <p>{info.name} ("the bot") is a chat game for Joystick.tv streams. {summary} These terms apply to streamers who install the bot and to viewers who interact with it.</p>
+
+        <h2>1. Not affiliated with Joystick</h2>
+        <p>The bot is an independent third-party app. It is not made, endorsed or supported by Joystick.tv. Your use of Joystick.tv, including tipping, is governed by Joystick's own terms.</p>
+
+        <h2>2. Just for fun</h2>
+        <ul>
+          <li>{gameThings} are a game. They have no monetary value and cannot be exchanged, transferred or redeemed for anything.</li>
+          <li>Tips are sent to the streamer through Joystick. The bot never receives, holds or refunds tokens or money. Questions about a tip go to Joystick or the streamer.</li>
+          <li>We may change the rules, reset game data or retire features at any time.</li>
+        </ul>
+
+        <h2>3. Streamers</h2>
+        <ul>
+          <li>By installing the bot you authorize it to read your channel's chat and stream events, post messages in your chat, and send whispers, using the permissions you approve on Joystick.</li>
+          <li>You are responsible for how the bot is used in your channel and for following Joystick's rules. Keep your control-page link private; anyone with it can change the bot's settings for your channel.</li>
+          <li>You can uninstall the bot at any time by revoking its access in your Joystick settings.</li>
+        </ul>
+
+        <h2>4. Acceptable use</h2>
+        <p>Don't use the bot to harass people, spam chat, try to break or overload the service, or get around Joystick's rules. We may block any channel or user that does.</p>
+
+        <h2>5. No warranty</h2>
+        <p>The bot is provided "as is" and "as available", without warranties of any kind. It may be unavailable, lose data or make mistakes, including missing a tip.</p>
+
+        <h2>6. Limitation of liability</h2>
+        <p>To the fullest extent the law allows, the operator is not liable for any indirect, incidental or consequential damages, or any loss of data, revenue or goodwill, arising from use of the bot.</p>
+
+        <h2>7. Changes</h2>
+        <p>We may update these terms. The effective date above shows when they last changed. Continuing to use the bot after a change means you accept the new terms.</p>
+
+        <h2>8. Contact</h2>
+        <p>Questions about these terms: {contact ? <a href={`mailto:${contact}`}>{contact}</a> : "the operator, through the contact details on this site"}.</p>
+      </>
+    ) : (
+      <>
+        <h1>Privacy Policy</h1>
+        <p class="muted">Effective {EFFECTIVE}</p>
+        <p>This policy explains what {info.name} ("the bot") stores and why. The short version: only what the game needs, nothing is sold, and no tracking.</p>
+
+        <h2>What we store</h2>
+        <ul>
+          <li><strong>Viewers:</strong></li>
+          {viewerData.map((d) => <li class="sub">{d}</li>)}
+          <li><strong>Streamers who install the bot:</strong> the access and refresh tokens Joystick issues to the bot and when they expire, the permissions you granted, your Joystick username (as your chat messages name you, so the operator can tell which channel a bug report or error is about; it's never written to logs), your control-page link, the bot's settings for your channel, any viewers you blocked from the bot, and when each of your streams started and ended (so anything counted "per stream" can be).</li>
+          <li><strong>Event IDs:</strong> the IDs of tips, chat messages and other stream events (follows, subscriptions, stream start and end) already handled, so none is handled twice. Only the ID is kept, never a message's text. They are deleted after a week.</li>
+          <li><strong>Tips being handled:</strong> each tip (your Joystick username, the amount and the tip's message) is saved the moment it arrives and deleted as soon as the bot has counted it, normally within a second, so a restart can't lose one. A tip the bot could not count after several tries is kept for up to 30 days so the operator can look into it, then deleted.</li>
+          <li><strong>Messages waiting to be sent:</strong> the chat messages and whispers the bot is about to send, which can name you, are saved until they go out (normally within seconds), so a restart can't lose them. Anything not sent within two minutes is never sent, and is removed from storage within the hour.</li>
+        </ul>
+
+        <h2>What we don't store</h2>
+        <ul>
+          <li>Chat messages. The bot reads chat to answer its commands but does not save messages.</li>
+          <li>Email addresses, real names, payment details or IP-based profiles. IP addresses are used only briefly in memory to limit request floods.</li>
+          <li>Cookies or analytics. The bot's pages set no cookies and use no trackers or analytics.</li>
+        </ul>
+
+        <h2>What is public</h2>
+        <p>{publicInfo}</p>
+
+        <h2>How it's used and shared</h2>
+        <p>Data is used only to run the game. It is not sold, rented or shared with anyone, except with Joystick.tv as part of operating the bot, with the services the operator uses to run and watch over it (below), or if required by law.</p>
+        <p>To keep the bot running, the operator may send its technical records (logs, timings and error reports) to a hosted monitoring service. Those records carry channel ids, counts and error details. They never carry usernames, chat or tip text, tokens or control links.</p>
+        <p>The bot's pages and overlays load their fonts from Google Fonts, so your browser asks Google's servers for them and Google sees your IP address and browser, as with any website you load something from. The bot sends Google nothing about you or the channel.</p>
+
+        <h2>Where it's kept and for how long</h2>
+        <ul>
+          <li>Data is stored on a server run by the operator.</li>
+          <li>Streamer tokens are deleted when the streamer revokes the bot's access on Joystick, and the control-page link stops working. The channel's settings, blocked list, streamer username and stream times are kept in case of a reinstall, and are deleted on request.</li>
+          <li>{retention}</li>
+        </ul>
+
+        <h2>Your choices</h2>
+        <p>Viewers can ask for their data to be deleted, and streamers can ask for all of their channel's data to be deleted, by contacting {contact ? <a href={`mailto:${contact}`}>{contact}</a> : "the operator"}. Streamers can also uninstall the bot at any time in their Joystick settings.</p>
+
+        <h2>Age</h2>
+        <p>The bot runs on Joystick.tv, which is only for adults. It is not meant for anyone under 18.</p>
+
+        <h2>Changes</h2>
+        <p>We may update this policy. The effective date above shows when it last changed.</p>
+      </>
+    )}
+  </article>
+</Layout>
+
+<style>
+  .legal h1 { font-size: 36px; font-weight: 800; }
+  .legal h2 { margin-top: 1.8em; font-size: 20px; }
+  .legal li { margin: .3em 0; }
+  .legal li.sub { margin-left: 1.2em; list-style: circle; }
+</style>

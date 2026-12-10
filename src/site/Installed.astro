@@ -1,0 +1,87 @@
+---
+import type { BotInfo } from "../types";
+import Layout from "./Layout.astro";
+import type { Site, Theme } from "./theme";
+
+interface Props {
+  info: BotInfo;
+  theme: Theme;
+  /** Extra links for the new channel; `{channel}` is replaced with the channel id. */
+  links?: { label: string; path: string; help?: string }[];
+  /** A command to try right away, e.g. "!hype test". */
+  tryCommand?: string;
+  /** The command that whispers the streamer their control link, e.g. "!hype control". */
+  controlCommand: string;
+  /** The control page's path (the bot's `control.web.page`). */
+  controlPage?: string;
+  /** The operator's own links (see `Site`). */
+  site?: Site;
+}
+const { info, theme, links = [], tryCommand, controlCommand, controlPage = "/control", site = {} } = Astro.props;
+---
+
+<Layout info={info} theme={theme} site={site} title="Installed" noindex>
+  <section id="ok" hidden>
+    <h1>All set!</h1>
+    <p>{info.name} is installed on your channel.</p>
+    {tryCommand && <p>Type <code>{tryCommand}</code> in your chat to see it work.</p>}
+
+    <div class="panel">
+      <h3>Your control page</h3>
+      <p class="muted">Pause the bot, block viewers and change settings. Add it to OBS as a custom browser dock (Docks → Custom Browser Docks) or open it in a browser. <strong>Keep it private</strong>: anyone with this link can change the bot for your channel. To get it again later, type <code>{controlCommand}</code> in your chat and the bot whispers it to you.</p>
+      <div class="linkbox"><code id="control" data-page={controlPage}></code><button type="button" class="outline" data-copy="control">Copy link</button></div>
+    </div>
+
+    {links.map((l, i) => (
+      <div class="panel">
+        <h3>{l.label}</h3>
+        {l.help && <p class="muted">{l.help}</p>}
+        <div class="linkbox"><code id={`link-${i}`} data-path={l.path}></code><button type="button" class="outline" data-copy={`link-${i}`}>Copy link</button></div>
+      </div>
+    ))}
+  </section>
+
+  <section id="partial" hidden>
+    <h1>Installed</h1>
+    <p>Type <code>{controlCommand}</code> in your chat and the bot whispers you your control page link.</p>
+  </section>
+
+  <section id="err" hidden>
+    <h1>Couldn't finish installing</h1>
+    <p>If you already approved {info.name}, it's probably installed: type <code>{controlCommand}</code> in your chat and the bot whispers you your control link.</p>
+    <p><a class="button" href="/install">Try again</a></p>
+  </section>
+</Layout>
+
+<script>
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const channel = hash.get("c");
+  const secret = hash.get("k");
+  const show = (id: string) => document.getElementById(id)!.removeAttribute("hidden");
+
+  if (hash.get("error")) show("err");
+  else if (channel && secret) {
+    const control = document.getElementById("control")!;
+    control.textContent = `${location.origin}${control.dataset.page}#k=${encodeURIComponent(secret)}`;
+    document.querySelectorAll<HTMLElement>("[data-path]").forEach((el) => {
+      el.textContent = location.origin + el.dataset.path!.replaceAll("{channel}", encodeURIComponent(channel));
+    });
+    show("ok");
+    // Keep the secret out of the address bar and history.
+    history.replaceState(null, "", location.pathname);
+  } else show("partial");
+
+  document.querySelectorAll<HTMLButtonElement>("[data-copy]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      await navigator.clipboard.writeText(document.getElementById(b.dataset.copy!)!.textContent ?? "");
+      b.textContent = "Copied!";
+      setTimeout(() => (b.textContent = "Copy link"), 1500);
+    }),
+  );
+</script>
+
+<style>
+  h1 { font-size: 36px; font-weight: 800; }
+  .linkbox { display: flex; gap: 8px; align-items: center; }
+  .linkbox code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 10px 12px; color: var(--foreground); }
+</style>

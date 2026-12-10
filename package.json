@@ -1,6 +1,6 @@
 {
   "name": "@disorganizeddotnet/joysticktv-bot-sdk",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Unofficial SDK for building Joystick.tv chat bots with Bun: OAuth installs, the gateway connection, commands, settings, spam protection and a streamer control API.",
   "license": "MIT",
   "repository": {
@@ -61,6 +61,22 @@
       "bun": "./src/web/static.ts",
       "types": "./dist/web/static.d.ts",
       "default": "./dist/web/static.js"
+    },
+    "./cloudfront": {
+      "bun": "./src/web/cloudfront.ts",
+      "types": "./dist/web/cloudfront.d.ts",
+      "default": "./dist/web/cloudfront.js"
+    },
+    "./site/*": "./src/site/*",
+    "./site/theme": {
+      "bun": "./src/site/theme.ts",
+      "types": "./dist/site/theme.d.ts",
+      "default": "./src/site/theme.ts"
+    },
+    "./site/reload": {
+      "bun": "./src/site/reload.ts",
+      "types": "./dist/site/reload.d.ts",
+      "default": "./src/site/reload.ts"
     }
   },
   "files": [
@@ -84,7 +100,8 @@
     "drizzle-orm": "^0.45.4",
     "elysia": "^1.4.19",
     "@opentelemetry/api": "^1.9.0",
-    "@openfeature/server-sdk": "^1.20.0"
+    "@openfeature/server-sdk": "^1.20.0",
+    "astro": "^7.0.0"
   },
   "devDependencies": {
     "@openfeature/core": "1.12.0",
@@ -97,6 +114,7 @@
     "@opentelemetry/sdk-metrics": "3.1.2",
     "@opentelemetry/sdk-trace": "3.1.2",
     "@types/bun": "1.4.5",
+    "astro": "7.4.14",
     "drizzle-kit": "0.31.11",
     "drizzle-orm": "0.45.4",
     "elysia": "1.4.32",
@@ -104,5 +122,18 @@
   },
   "engines": {
     "bun": ">=1.2.0"
+  },
+  "keywords": [
+    "joystick",
+    "joystick.tv",
+    "bot",
+    "bun",
+    "astro-component",
+    "withastro"
+  ],
+  "peerDependenciesMeta": {
+    "astro": {
+      "optional": true
+    }
   }
 }

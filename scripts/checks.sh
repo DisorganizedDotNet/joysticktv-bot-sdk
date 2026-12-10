@@ -6,7 +6,7 @@
 #   migrations   the schema matches its migrations     audit        known-vulnerable dependencies (high and up fail)
 #   secrets      gitleaks over the whole git history   workflows    actionlint + zizmor on .github/workflows
 #   shell        shellcheck                            sast         semgrep
-#   package      packs the SDK and uses it from a separate project
+#   package      packs the SDK and uses it from a separate project (a bot, and a site built from its pages)
 #   examples     starts each example; the telemetry one must deliver a trace and metrics
 #
 # The scanners run from their publishers' images, pinned by digest: nothing is installed, and a new release can't change
@@ -131,6 +131,35 @@ TS
     bun run built.ts
     node -e "import('@disorganizeddotnet/joysticktv-bot-sdk/commands').then((m) => { if (typeof m.defineCommands !== 'function') process.exit(1); console.log('node loads the web entry'); })"
     node -e "import('@disorganizeddotnet/joysticktv-bot-sdk/control-client').then((m) => { if (typeof m.createControlClient !== 'function') process.exit(1); console.log('node loads the control client'); })"
+    # A bot's site built from the packaged pages (Astro): every page renders, with the operator's links and tip jar.
+    mkdir -p site/src/pages
+    cat > site/astro.config.mjs <<'JS'
+import { defineConfig } from "astro/config";
+export default defineConfig({ output: "static", outDir: "./dist", build: { format: "directory" } });
+JS
+    cat > site/src/site.ts <<'TS'
+import { commandDocs, defineCommands } from "@disorganizeddotnet/joysticktv-bot-sdk/commands";
+import type { Site, Theme } from "@disorganizeddotnet/joysticktv-bot-sdk/site/theme";
+export const info = { name: "Ping", slug: "ping", emoji: "🏓", operatorName: "Consumer", contactEmail: "c@example.com" };
+export const theme: Theme = { bg: "#000000", panel: "#111111", fg: "#ffffff", muted: "#999999", accent: "#4cc2ff", accentInk: "#000000", danger: "#e5484d", display: "serif", body: "sans-serif", icon: "target" };
+export const site: Site = { nav: [{ label: "Setup guide", href: "https://hub.example/guide/" }], foot: [{ label: "More bots", href: "https://hub.example" }], hero: [{ label: "All bots", href: "https://hub.example" }], tipJar: { handle: "SomeDev" } };
+export const docs = { tagline: "Answers pong", description: "A bot.", steps: [{ title: "Ping", text: "Type !ping" }], commands: commandDocs(defineCommands({ ping: { trigger: "!ping", what: "Answers pong", reply: "chat" } })) };
+export const legal = { summary: "It answers pong.", gameThings: "Pongs", viewerData: ["Nothing."], publicInfo: "Pongs.", retention: "Nothing is kept." };
+TS
+    printf '%s\n' '---' 'import BotLanding from "@disorganizeddotnet/joysticktv-bot-sdk/site/BotLanding.astro";' 'import { docs, info, site, theme } from "../site";' '---' '<BotLanding info={info} theme={theme} docs={docs} site={site} />' > site/src/pages/index.astro
+    printf '%s\n' '---' 'import ControlPage from "@disorganizeddotnet/joysticktv-bot-sdk/site/ControlPage.astro";' 'import { info, site, theme } from "../site";' '---' '<ControlPage info={info} theme={theme} site={site} controlCommand="!ping control" />' > site/src/pages/control.astro
+    printf '%s\n' '---' 'import Installed from "@disorganizeddotnet/joysticktv-bot-sdk/site/Installed.astro";' 'import { info, site, theme } from "../site";' '---' '<Installed info={info} theme={theme} site={site} controlCommand="!ping control" />' > site/src/pages/installed.astro
+    for kind in terms privacy; do
+      printf '%s\n' '---' 'import Legal from "@disorganizeddotnet/joysticktv-bot-sdk/site/Legal.astro";' 'import { info, legal, site, theme } from "../site";' '---' "<Legal kind=\"$kind\" info={info} theme={theme} site={site} {...legal} />" > "site/src/pages/$kind.astro"
+    done
+    bun add -d astro@7.4.14 >/dev/null 2>&1
+    bunx astro build --root site >/dev/null 2>&1 || { bunx astro build --root site; exit 1; }
+    for page in index.html control/index.html installed/index.html terms/index.html privacy/index.html; do
+      [ -s "site/dist/$page" ] || { echo "the site's $page wasn't built" >&2; exit 1; }
+    done
+    grep -q 'Tip @SomeDev' site/dist/index.html && grep -q 'https://hub.example/guide/' site/dist/index.html && grep -q 'More bots' site/dist/terms/index.html || { echo "the operator's links or tip jar are missing from the built site" >&2; exit 1; }
+    grep -q 'x-control-secret' site/dist/_astro/*.js || { echo "the control page's script wasn't bundled" >&2; exit 1; }
+    echo "site builds from the packaged pages"
   )
   rm -rf "$work"
 }

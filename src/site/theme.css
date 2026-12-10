@@ -1,0 +1,144 @@
+/*
+ * The bot site's theme: shadcn/ui token names, light (default) and dark (`.dark` on <html>).
+ * The site, control page, install page and legal pages use it; overlays keep their own looks.
+ * A bot's own colour only appears as `--bot` / `--bot-ink` (its icon tile).
+ */
+:root {
+  --background: #ffffff;
+  --foreground: #0a0a0b;
+  --card: #ffffff;
+  --card-foreground: #0a0a0b;
+  --primary: #a3e635;
+  --primary-foreground: #1a2e05;
+  --secondary: #f4f4f5;
+  --secondary-foreground: #18181b;
+  --muted: #f4f4f5;
+  --muted-foreground: #65656e;
+  --accent: #f4f4f5;
+  --accent-foreground: #18181b;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --border: #e4e4e7;
+  --input: #e4e4e7;
+  --ring: #65a30d;
+  /* Links, icons and code: lime that reads on the background. */
+  --brand: #3f6212;
+  --success: #15803d;
+  --radius: 12px;
+  --display: "Bricolage Grotesque", system-ui, sans-serif;
+  --sans: Inter, system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+  --bot: var(--primary);
+  --bot-ink: var(--primary-foreground);
+  color-scheme: light;
+}
+.dark {
+  --background: #09090b;
+  --foreground: #fafafa;
+  --card: #111114;
+  --card-foreground: #fafafa;
+  --primary: #c6ff3d;
+  --primary-foreground: #12160a;
+  --secondary: #1f1f23;
+  --secondary-foreground: #fafafa;
+  --muted: #1f1f23;
+  --muted-foreground: #a1a1aa;
+  --accent: #1f1f23;
+  --accent-foreground: #fafafa;
+  --border: #27272a;
+  --input: #27272a;
+  --ring: #c6ff3d;
+  --brand: #c6ff3d;
+  --success: #4ade80;
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { background: var(--background); color: var(--foreground); font-family: var(--sans); line-height: 1.55; -webkit-font-smoothing: antialiased; }
+body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; }
+a { color: var(--brand); }
+h1, h2, h3, h4 { font-family: var(--display); line-height: 1.1; letter-spacing: -.02em; margin: 0 0 .4em; }
+h4 { letter-spacing: 0; }
+code { font-family: var(--mono); font-size: .875em; background: var(--muted); color: var(--brand); padding: 2px 6px; border-radius: 6px; word-break: break-word; }
+.muted { color: var(--muted-foreground); }
+.small { font-size: 13px; }
+:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Buttons: primary by default; .ghost / .outline, .secondary, .danger; .sm, .lg. */
+button, .button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 40px; padding: 0 16px;
+  border-radius: calc(var(--radius) - 4px); border: 1px solid transparent; font: 600 14px/1 var(--sans); text-decoration: none;
+  cursor: pointer; background: var(--primary); color: var(--primary-foreground); transition: filter .15s, background-color .15s;
+}
+button:hover, .button:hover { filter: brightness(1.06); }
+button.ghost, .button.ghost, button.outline, .button.outline { background: transparent; color: var(--foreground); border-color: var(--border); }
+button.ghost:hover, .button.ghost:hover, button.outline:hover, .button.outline:hover { background: var(--accent); filter: none; }
+button.secondary, .button.secondary { background: var(--secondary); color: var(--secondary-foreground); }
+button.danger, .button.danger { background: var(--destructive); color: var(--destructive-foreground); }
+.button.lg, button.lg { height: 44px; padding: 0 20px; font-size: 15px; }
+.button.sm, button.sm { height: 34px; padding: 0 12px; font-size: 13px; }
+button:disabled { opacity: .5; cursor: default; filter: none; }
+
+.panel, .card { background: var(--card); color: var(--card-foreground); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px 22px; margin: 16px 0; }
+.panel > :last-child { margin-bottom: 0; }
+
+input, select, textarea {
+  font: 400 14px var(--sans); color: var(--foreground); background: var(--background);
+  border: 1px solid var(--input); border-radius: 8px; height: 40px; padding: 0 12px;
+}
+textarea { height: auto; padding: 10px 12px; }
+input:focus, select:focus, textarea:focus { outline: 2px solid var(--ring); outline-offset: 1px; }
+input[type="checkbox"] { width: 20px; height: 20px; padding: 0; accent-color: var(--ring); }
+
+.table-wrap { border: 1px solid var(--border); border-radius: var(--radius); overflow-x: auto; background: var(--card); }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 12px 16px; border-top: 1px solid var(--border); vertical-align: top; font-size: 14px; }
+th { border-top: 0; font: 600 12px var(--sans); color: var(--muted-foreground); background: var(--muted); }
+.table-wrap table { min-width: 540px; }
+td code { white-space: nowrap; }
+
+.badge { display: inline-flex; align-items: center; gap: 6px; font: 600 12px/1 var(--sans); padding: 5px 10px; border-radius: 999px; border: 1px solid var(--border); color: var(--foreground); white-space: nowrap; }
+.badge.primary { background: var(--primary); color: var(--primary-foreground); border-color: transparent; }
+.badge.secondary { background: var(--secondary); color: var(--secondary-foreground); border-color: transparent; }
+.badge.live { color: var(--success); }
+.badge.paused { color: var(--destructive); }
+.badge .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+.bot-icon { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 10px; background: var(--bot); color: var(--bot-ink); }
+.bot-icon svg { width: 50%; height: 50%; }
+
+/* Site chrome */
+.site-head { border-bottom: 1px solid var(--border); }
+.site-head .in, .site-foot .in { max-width: 1120px; margin: 0 auto; padding: 14px 24px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--foreground); font: 800 19px/1 var(--display); letter-spacing: -.02em; }
+.brand .bot-icon { width: 34px; height: 34px; border-radius: 9px; }
+.brand .by { font: 500 11px/1 var(--mono); letter-spacing: 0; color: var(--muted-foreground); border: 1px solid var(--border); border-radius: 999px; padding: 4px 8px; }
+.site-nav { display: flex; gap: 2px; margin-left: auto; flex-wrap: wrap; }
+.site-nav a { color: var(--muted-foreground); text-decoration: none; font-size: 14px; font-weight: 500; padding: 9px 12px; border-radius: 8px; }
+.site-nav a:hover, .site-nav a[aria-current="page"] { color: var(--foreground); background: var(--accent); }
+.theme-toggle { width: 40px; padding: 0; }
+.theme-toggle .sun, .dark .theme-toggle .moon { display: none; }
+.dark .theme-toggle .sun { display: block; }
+.site-foot { border-top: 1px solid var(--border); color: var(--muted-foreground); font-size: 13px; }
+.site-foot .in { padding: 24px; justify-content: space-between; }
+.site-foot a { color: var(--muted-foreground); }
+main.page { flex: 1; width: 100%; max-width: 1120px; margin: 0 auto; padding: 32px 24px 72px; }
+main.page.narrow { max-width: 760px; }
+
+.section-title { font: 800 28px/1.1 var(--display); letter-spacing: -.02em; margin: 48px 0 16px; }
+.lede { font-size: 18px; line-height: 1.6; color: var(--muted-foreground); }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--min, 240px), 1fr)); gap: 16px; }
+.cards > .panel { margin: 0; }
+.step .n { font: 700 13px var(--mono); color: var(--brand); }
+.step h3 { margin: 10px 0 6px; font-size: 19px; }
+.step p { margin: 0; font-size: 14px; color: var(--muted-foreground); }
+
+/* A sample of the bot talking in chat. */
+.chat { display: flex; flex-direction: column; gap: 10px; }
+.chat-msg { display: flex; gap: 10px; padding: 12px; border-radius: 10px; background: var(--muted); font-size: 14px; line-height: 1.45; }
+.chat-msg .bot-icon { width: 28px; height: 28px; border-radius: 7px; }
+.chat-tag { font: 700 10px var(--mono); color: var(--muted-foreground); border: 1px solid var(--border); border-radius: 4px; padding: 1px 4px; margin-left: 4px; }
+
+.status { min-height: 1.4em; font-size: 13px; color: var(--muted-foreground); }
+.status.error { color: var(--destructive); }
