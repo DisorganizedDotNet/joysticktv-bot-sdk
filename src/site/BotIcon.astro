@@ -1,0 +1,17 @@
+---
+import Icon from "./Icon.astro";
+import type { Theme } from "./theme";
+
+interface Props {
+  theme: Pick<Theme, "accent" | "accentInk" | "icon">;
+  /** Tile size in px. */
+  size?: number;
+  class?: string;
+}
+const { theme, size, class: cls } = Astro.props;
+const style = [`--bot:${theme.accent}`, `--bot-ink:${theme.accentInk}`, size && `width:${size}px;height:${size}px;border-radius:${Math.round(size * 0.23)}px`]
+  .filter(Boolean)
+  .join(";");
+---
+
+<span class:list={["bot-icon", cls]} style={style}><Icon name={theme.icon} /></span>

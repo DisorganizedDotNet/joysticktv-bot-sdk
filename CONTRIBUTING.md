@@ -17,6 +17,7 @@ scripts/checks.sh all    # everything CI runs
 | `src/runtime` | turning events into bot calls | `joystick`, `storage`, `telemetry` |
 | `src/web` | the HTTP surface | everything above |
 | `src/testing` | the harness bot authors use | everything |
+| `src/site` | optional Astro pages for a bot's site, and their browser scripts | types and the control client only (it runs in a page) |
 
 `src/create-bot.ts` puts the pieces together. `test/layers.test.ts` fails if a file imports upward, if the Joystick
 client imports any outside package, or if the entry points a web page imports (`types`, `commands`, `settings`) reach

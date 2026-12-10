@@ -1,0 +1,18 @@
+---
+import Icon from "./Icon.astro";
+---
+
+<button type="button" class="ghost theme-toggle" data-theme-toggle aria-label="Switch between light and dark">
+  <Icon name="moon" class="moon" />
+  <Icon name="sun" class="sun" />
+</button>
+
+<script>
+  for (const b of document.querySelectorAll<HTMLButtonElement>("[data-theme-toggle]"))
+    b.addEventListener("click", () => {
+      const dark = document.documentElement.classList.toggle("dark");
+      try {
+        localStorage.setItem("theme", dark ? "dark" : "light");
+      } catch {}
+    });
+</script>

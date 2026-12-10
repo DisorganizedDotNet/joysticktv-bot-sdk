@@ -35,7 +35,8 @@ SDK does the rest:
   `.tipMenus.list()`, `.followers()`, `.stream.update({ … })`.
 - **Streamer controls (optional).** Settings, pause, blocked viewers and your own actions, reachable over an HTTP API
   behind a secret per channel (for your control page, or a Discord bot), as chat commands, or in process
-  ([docs/control.md](docs/control.md)). The SDK serves no page.
+  ([docs/control.md](docs/control.md)). The SDK serves no page by itself; it ships optional ones a bot's site can use
+  ([docs/site.md](docs/site.md)).
 - **Defaults you can change.** The SDK's timings, limits, addresses and texts each have a default a bot can change
   ([docs/tuning.md](docs/tuning.md)).
 - **Storage.** One SQLite file per bot. The SDK migrates its own tables; yours use [Drizzle](https://orm.drizzle.team).
@@ -88,7 +89,8 @@ The bot keeps its data in one SQLite file. The SDK creates and updates its own t
 optional ([docs/migrations.md](docs/migrations.md)).
 
 If the bot runs behind a proxy or CDN, set `clientIp` on the bot definition so the per-visitor rate limit counts
-visitors and not the proxy.
+visitors and not the proxy (without it every visitor shares the proxy's one budget). There is a ready-made one for
+CloudFront ([docs/site.md](docs/site.md)).
 
 ## Stopping
 
@@ -135,7 +137,8 @@ On your own machine the token is a classic personal access token with `read:pack
 workflow's own `GITHUB_TOKEN` (with `packages: read`), once the package's settings give that repository access.
 
 The SDK expects these alongside it (Bun installs them for you; with automatic peer installs off, add them yourself):
-`drizzle-orm`, `elysia`, `@opentelemetry/api` and `@openfeature/server-sdk`.
+`drizzle-orm`, `elysia`, `@opentelemetry/api` and `@openfeature/server-sdk`. `astro` is needed only by a bot that
+uses the SDK's site pages.
 
 ## Seeing what it does
 
@@ -154,6 +157,8 @@ through OpenFeature: the SDK records, and your application decides where it goes
 | `@disorganizeddotnet/joysticktv-bot-sdk/telemetry` | `withSpan`, the logger, flag and error types |
 | `@disorganizeddotnet/joysticktv-bot-sdk/commands`, `/settings`, `/types` | plain data a bot's web pages can import |
 | `@disorganizeddotnet/joysticktv-bot-sdk/control-client` | a typed client for the control API, for a page or a program such as a Discord bot |
+| `@disorganizeddotnet/joysticktv-bot-sdk/site/…` | optional Astro pages for a bot's site: front page, control page, installed, terms and privacy ([docs/site.md](docs/site.md)) |
+| `@disorganizeddotnet/joysticktv-bot-sdk/cloudfront` | a ready-made `clientIp` for a bot behind CloudFront ([docs/site.md](docs/site.md)) |
 | `@disorganizeddotnet/joysticktv-bot-sdk/static` | `staticSite`: the static-site server the bot uses for `webDist`, on its own |
 
 ## Testing a bot

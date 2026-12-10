@@ -1,0 +1,75 @@
+---
+import type { BotInfo } from "../types";
+import "./theme.css";
+import BotIcon from "./BotIcon.astro";
+import Head from "./Head.astro";
+import ThemeToggle from "./ThemeToggle.astro";
+import type { Site, Theme } from "./theme";
+
+interface Props {
+  info: BotInfo;
+  theme: Theme;
+  title?: string;
+  /** Narrow centered page (default) or full width. */
+  wide?: boolean;
+  noindex?: boolean;
+  /**
+   * The bot's own colours and fonts instead of the shared theme, always light, no site header.
+   * For pages with a look of their own.
+   */
+  bespoke?: boolean;
+  /** The operator's own links (see `Site`). */
+  site?: Site;
+}
+const { info, theme, title, wide = false, noindex = false, bespoke = false, site = {} } = Astro.props;
+const pageTitle = title ? `${title} · ${info.name}` : info.name;
+const path = Astro.url.pathname;
+// Bespoke pages map the shared token names onto the bot's own palette.
+const bespokeVars = bespoke
+  ? `--background:${theme.bg};--foreground:${theme.fg};--card:${theme.panel};--card-foreground:${theme.fg};--muted:${theme.panel};--muted-foreground:${theme.muted};--primary:${theme.accent};--primary-foreground:${theme.accentInk};--brand:${theme.accent};--ring:${theme.accent};--destructive:${theme.danger};--display:${theme.display};--sans:${theme.body}`
+  : undefined;
+const favicon = `data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>${info.emoji}</text></svg>`;
+---
+
+<!doctype html>
+<html lang="en" style={bespokeVars}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>{pageTitle}</title>
+    {noindex && <meta name="robots" content="noindex,nofollow" />}
+    <link rel="icon" href={favicon} />
+    {bespoke ? (
+      <>
+        {theme.fontHref && <link rel="preconnect" href="https://fonts.googleapis.com" />}
+        {theme.fontHref && <link rel="stylesheet" href={theme.fontHref} />}
+      </>
+    ) : (
+      <Head />
+    )}
+    <slot name="head" />
+  </head>
+  <body>
+    {!bespoke && (
+      <header class="site-head">
+        <div class="in">
+          <a class="brand" href="/"><BotIcon theme={theme} />{info.name}</a>
+          <nav class="site-nav" aria-label="Main">
+            <a href="/" aria-current={path === "/" ? "page" : undefined}>How it works</a>
+            {(site.nav ?? []).map((l) => <a href={l.href}>{l.label}</a>)}
+          </nav>
+          <ThemeToggle />
+        </div>
+      </header>
+    )}
+    <main class:list={["page", { narrow: !wide }]}>
+      <slot />
+    </main>
+    <footer class="site-foot">
+      <div class="in">
+        <span>{info.name} is an independent bot for <a href="https://joystick.tv" rel="noopener">Joystick.tv</a>. Not made or endorsed by Joystick.</span>
+        <span><a href="/terms">Terms</a> · <a href="/privacy">Privacy</a>{(site.foot ?? []).map((l) => <> · <a href={l.href}>{l.label}</a></>)}</span>
+      </div>
+    </footer>
+  </body>
+</html>
