@@ -6,7 +6,7 @@ import { AggregationTemporality, InMemoryMetricExporter, MeterProvider, Periodic
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
 import { InMemoryProvider, OpenFeature } from "@openfeature/server-sdk";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
-import { createBot, defineCommands, text, type BotOptions } from "../../src";
+import { createBot, defineCommands, wordCommands, text, type BotOptions } from "../../src";
 import type { ErrorContext } from "../../src/telemetry";
 import { testBot } from "../../src/testing";
 
@@ -35,9 +35,9 @@ function make(seen: Seen, lines: string[] = []) {
   return (opts: BotOptions) =>
     createBot(
       {
-        info: { name: "Echo", slug: "echo", command: "echo", emoji: "🔊", operatorName: "Test", contactEmail: "" },
+        info: { name: "Echo", slug: "echo", emoji: "🔊", operatorName: "Test", contactEmail: "" },
         scopes: ["chat:read", "chat:write"],
-        commands: defineCommands({ status: { what: "Pong", reply: "chat" }, boom: { what: "Throws", reply: "chat" }, say: { what: "Repeats", args: [text("words")], reply: "chat" } }, { overlay: false }),
+        commands: wordCommands("echo", { "": { what: "Pong", reply: "chat" }, boom: { what: "Throws", reply: "chat" }, say: { what: "Repeats", args: [text("words")], reply: "chat" } }, { bareId: "status" }),
         handlers: {
           status: (ctx) => ctx.reply("pong"),
           boom: () => {
@@ -90,24 +90,24 @@ test("a handler that throws: its span fails with the error, the error hook hears
   const t = start(seen);
   t.chat("viewer", "!echo boom");
 
-  const handler = named("bot.handler").find((s) => s.attributes["bot.handler"] === "!echo boom")!;
+  const handler = named("bot.handler").find((s) => s.attributes["bot.handler"] === "command:boom")!;
   expect(handler.status.code).toBe(SpanStatusCode.ERROR);
   expect(handler.events.map((e) => e.name)).toContain("exception");
   expect(seen.errors).toHaveLength(1);
-  expect(seen.errors[0]!.context).toEqual({ where: "!echo boom", channelId: t.CHANNEL });
+  expect(seen.errors[0]!.context).toEqual({ where: "command:boom", channelId: t.CHANNEL });
   expect((seen.errors[0]!.err as Error).message).toBe("kaboom");
 
   const errors = await points("bot.handler.errors");
-  expect(errors.find((p) => p.attributes.handler === "!echo boom")?.value).toBeGreaterThanOrEqual(1);
+  expect(errors.find((p) => p.attributes.handler === "command:boom")?.value).toBeGreaterThanOrEqual(1);
 });
 
 test("an error hook that throws doesn't break the bot", () => {
   const t = testBot((opts) =>
     createBot(
       {
-        info: { name: "Echo", slug: "hook", command: "echo", emoji: "🔊", operatorName: "Test", contactEmail: "" },
+        info: { name: "Echo", slug: "hook", emoji: "🔊", operatorName: "Test", contactEmail: "" },
         scopes: [],
-        commands: defineCommands({ status: { what: "Throws", reply: "chat" } }, { overlay: false }),
+        commands: wordCommands("echo", { "": { what: "Throws", reply: "chat" } }, { bareId: "status" }),
         handlers: {
           status: () => {
             throw new Error("first");
@@ -144,7 +144,7 @@ test("events and commands are counted by type, verb and what became of them", as
   const outcome = (o: string) => commands.find((p) => p.attributes.verb === "status" && p.attributes.outcome === o)?.value;
   expect(outcome("ran")).toBeGreaterThanOrEqual(1);
   expect(outcome("blocked")).toBeGreaterThanOrEqual(1);
-  expect((await points("bot.handler.duration")).some((p) => p.attributes.handler === "!echo status")).toBe(true);
+  expect((await points("bot.handler.duration")).some((p) => p.attributes.handler === "command:status")).toBe(true);
 });
 
 test("a call to Joystick's REST API is a span and a timing, named by endpoint family only", async () => {
@@ -166,7 +166,7 @@ test("a web request is a span; the path, which can hold a control secret, is nev
   expect(health.status).toBe(200);
 
   const requests = named("HTTP GET");
-  expect(requests.map((s) => s.attributes["http.route.group"])).toEqual(["control", "health"]);
+  expect(requests.map((s) => s.attributes["http.route.group"])).toEqual(["other", "health"]);
   expect(requests[0]!.attributes["http.response.status_code"]).toBe(res.status);
   expect(JSON.stringify(spans.getFinishedSpans().map((s) => [s.name, s.attributes]))).not.toContain("SECRET-IN-AN-OLD-LINK");
   expect((await points("http.server.request.duration")).some((p) => p.attributes.group === "health" && p.attributes.status === 200)).toBe(true);

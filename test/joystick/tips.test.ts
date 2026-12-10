@@ -36,7 +36,7 @@ function makeTipper(withTestTips: boolean) {
     const tests: Tip[] = [];
     const bot = createBot(
       {
-        info: { name: "Tipper", slug: "tipper", command: "tipper", emoji: "💸", operatorName: "Test", contactEmail: "" },
+        info: { name: "Tipper", slug: "tipper", emoji: "💸", operatorName: "Test", contactEmail: "" },
         scopes: ["chat:read", "chat:write"],
         ...minimalCommands,
         onTip: (_ctx, tip) => void real.push(tip),

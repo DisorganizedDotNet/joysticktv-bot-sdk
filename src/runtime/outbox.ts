@@ -11,7 +11,7 @@ export const MAX_TIPS_WAITING = 15;
 /** After the journal couldn't be written or read, how long it is left alone. */
 export const JOURNAL_BUSY_MS = 5000;
 /** How soon to try again when the socket wasn't ready. */
-const RETRY_MS = 1000;
+export const OUTBOX_RETRY_MS = 1000;
 
 /** `row`: where the message is recorded in the journal while it waits (not set: it is only in memory). */
 type Queued = { msg: Outgoing; at: number; row?: number };
@@ -41,6 +41,11 @@ export type OutboxOptions = {
   journalPause?: JournalPause;
   /** Whether a message for the channel could be sent right now. A message leaves the journal only when it can. */
   ready?: (channelId: string) => boolean;
+  /** Timings and limits (the bot's tuning); any left out are the defaults above. */
+  maxWaitMs?: number;
+  maxTipsWaiting?: number;
+  journalBusyMs?: number;
+  retryMs?: number;
 };
 
 /**
@@ -77,7 +82,7 @@ export class Outbox {
   private leftBehind: { row: number; channelId: string; msg: Outgoing; at: number }[] = [];
   /** The journal just failed: leave it alone for a while, and say so the first time. */
   private journalFailed(channelId: string, e: unknown) {
-    this.pause.until = Date.now() + JOURNAL_BUSY_MS;
+    this.pause.until = Date.now() + (this.o.journalBusyMs ?? JOURNAL_BUSY_MS);
     if (!this.pause.down) this.log?.warn("outbox.journal_failed", "outgoing chat couldn't be recorded or read back: until the database answers again it waits in memory only, and is lost if the bot stops before it is sent", { channel: channelId }, e);
     this.pause.down = true;
   }
@@ -155,7 +160,7 @@ export class Outbox {
       // A burst of tiny tips can't starve chat either: keep at most MAX_TIPS_WAITING announcements (whispers are never dropped).
       const droppable = (i: Queued) => i.msg.kind === "tip" && !i.msg.important;
       let tips = q.filter(droppable).length;
-      while (tips-- > MAX_TIPS_WAITING) (this.forget(channelId, q.splice(q.findIndex(droppable), 1)[0]), this.onDropped?.("too_many_tips", 1));
+      while (tips-- > (this.o.maxTipsWaiting ?? MAX_TIPS_WAITING)) (this.forget(channelId, q.splice(q.findIndex(droppable), 1)[0]), this.onDropped?.("too_many_tips", 1));
     }
     this.pump(channelId);
   }
@@ -195,12 +200,12 @@ export class Outbox {
     if (this.timers.has(channelId)) return;
     const q = this.queues.get(channelId);
     if (!q?.length) return;
-    const wait = retry ? RETRY_MS : Math.max(0, (this.lastSent.get(channelId) ?? 0) + this.intervalMs - Date.now());
+    const wait = retry ? (this.o.retryMs ?? OUTBOX_RETRY_MS) : Math.max(0, (this.lastSent.get(channelId) ?? 0) + this.intervalMs - Date.now());
     const timer = setTimeout(() => {
       this.timers.delete(channelId);
       this.clearLeftBehind();
       let stale = 0;
-      while (q.length && Date.now() - q[0]!.at > MAX_WAIT_MS) (this.forget(channelId, q.shift()), stale++); // too stale to say now
+      while (q.length && Date.now() - q[0]!.at > (this.o.maxWaitMs ?? MAX_WAIT_MS)) (this.forget(channelId, q.shift()), stale++); // too stale to say now
       // Count only: a whisper's text can hold a control-page secret.
       if (stale) {
         this.onDropped?.("stale", stale);

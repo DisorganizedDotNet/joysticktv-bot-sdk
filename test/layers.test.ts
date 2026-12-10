@@ -57,7 +57,7 @@ test("the Joystick client needs no database, web framework or SQLite", () => {
 test("what a bot's web pages import pulls in no server code", () => {
   // Followed through value imports only: `import type` is erased when the page is built.
   const SERVER = /^(bun:|node:|elysia|drizzle-orm|@elysiajs|@opentelemetry|@openfeature)/;
-  for (const entry of ["types.ts", "runtime/commands.ts", "runtime/settings.ts"]) {
+  for (const entry of ["types.ts", "runtime/commands.ts", "runtime/settings.ts", "web/control-client.ts"]) {
     const seen = new Set<string>();
     const reached: string[] = [];
     const walk = (file: string) => {

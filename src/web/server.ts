@@ -11,7 +11,9 @@ import type { ErrorHook } from "../telemetry/errors";
 import type { Logger } from "../telemetry/log";
 import type { Metrics } from "../telemetry/metrics";
 import { SpanKind, withSpan } from "../telemetry/tracing";
-import { CONTROL_HEADER, CONTROL_PATH, controlRoutes } from "./control";
+import type { ControlCore } from "../runtime/control";
+import type { Tuning } from "../runtime/tuning";
+import { webControlRoutes, type WebControlOptions } from "./control";
 import { oauthRoutes } from "./oauth-routes";
 import { staticSite } from "./static";
 
@@ -25,9 +27,9 @@ export type ServerOptions<S extends SettingsSchema> = {
   onError: ErrorHook;
   store: Store;
   oauth: OAuth;
-  /** Every setting the control page shows, and the heading each belongs under. */
-  fullSchema: SettingsSchema;
-  groups: Record<string, string>;
+  tuning: Tuning;
+  /** Web control, when the bot has it on. */
+  control: { core: ControlCore; options: WebControlOptions; unknownLink: string; onFailure(where: string, channelId: string): (e: unknown) => void } | null;
   /** Identifies this build, so an open overlay can notice the bot was updated. */
   build: string;
   /** How many installs the bot has right now (for /health). */
@@ -101,7 +103,7 @@ export function coarseKey(address: unknown): string {
 export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
   const { def, rt, config, log } = o;
   const handleEvent = o.handleEvent;
-  const apiLimiter = new WindowLimiter(60_000, o.clock);
+  const apiLimiter = new WindowLimiter(o.tuning.webRateWindowMs, o.clock, o.tuning.limiterMaxKeys);
   // The address the per-visitor rate limit counts. By default that's whoever opened the connection; a bot behind a
   // proxy or CDN says how to find the real visitor (see `clientIp` on the bot definition).
   let saidBadAddress = false;
@@ -120,9 +122,14 @@ export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
     }
   };
 
-  // The first part of a path that is safe to name. Anything else, such as an old control link with its secret in the
-  // path, is "other": a request's path never goes into a span or a metric.
-  const GROUPS = new Set(["health", "install", "callback", "installed", "api", "control", "overlay", "_astro"]);
+  // The first part of a path that is safe to name: the SDK's own pages, the site's assets, and the bot's `pathGroups`.
+  // Anything else is "other": a request's path never goes into a span or a metric.
+  const first = (path: string) => path.split("/").filter(Boolean)[0] ?? "";
+  const GROUPS = new Set(
+    [config.healthPath, config.installPath, config.callbackPath, config.installedPage, "/api", "/_astro", ...(o.control ? [o.control.options.path, o.control.options.page] : []), ...(def.pathGroups ?? [])]
+      .map(first)
+      .filter(Boolean),
+  );
   const groupOf = (request: Request) => {
     const first = new URL(request.url).pathname.split("/")[1] ?? "";
     return first === "" ? "home" : GROUPS.has(first) ? first : "other";
@@ -162,22 +169,16 @@ export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
       set.status = 500;
       return "Internal error";
     })
-    // Control pages call /api/control/~/... and send the secret in a header, so it's never in a logged URL.
-    // Swap it in before any control route (built-in or the bot's own) reads `params.secret`.
-    .onTransform({ as: "global" }, ({ params, headers }) => {
-      const p = params as Record<string, string> | undefined;
-      if (p?.secret === CONTROL_PATH) p.secret = headers[CONTROL_HEADER] ?? "";
-    })
     .onRequest(({ request, server, set }) => {
       const path = new URL(request.url).pathname;
-      // What the control API answers is one streamer's, and the install pages redirect with a channel's secret in the
-      // address. Neither may be kept by a cache in front of the bot and replayed to someone else.
-      if (path.startsWith("/api/control/") || path === "/callback" || path === "/install") set.headers["cache-control"] = "no-store";
+      // The install pages redirect with a channel's secret in the address: never kept by a cache in front of the bot and
+      // replayed to someone else. (The control API says so itself.)
+      if (path === config.callbackPath || path === config.installPath) set.headers["cache-control"] = "no-store";
       // Every request is rate limited per IP except built site files (scripts, styles, images), so pages that
       // do work per request (e.g. a public card or year page) can't be hammered either.
       // Only real asset locations are exempt (the site's hashed-asset folder /_astro/ and top-level files like
       // /favicon.svg), never "/y/x.css".
-      if (path === "/health" || path.startsWith("/_astro/") || /^\/[^/]+\.(?:js|css|png|jpe?g|gif|svg|webp|ico|woff2?|txt|webmanifest)$/i.test(path)) return;
+      if (path === config.healthPath || path.startsWith("/_astro/") || /^\/[^/]+\.(?:js|css|png|jpe?g|gif|svg|webp|ico|woff2?|txt|webmanifest)$/i.test(path)) return;
       const who = visitor(request, server);
       let key = "?";
       let wider = "?";
@@ -192,9 +193,9 @@ export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
     })
     // `build` changes with every new build (the git commit, or a per-start id when unknown), so an open overlay can
     // notice the bot was updated and reload itself.
-    .get("/health", () => ({ ok: true, bot: def.info.slug, channels: o.installCount(), build: o.build }))
-    .use(oauthRoutes({ oauth: o.oauth, store: o.store, log, onInstalled: o.onInstalled }))
-    .use(controlRoutes(def, rt, o.fullSchema, o.groups));
+    .get(config.healthPath, () => ({ ok: true, bot: def.info.slug, channels: o.installCount(), build: o.build }))
+    .use(oauthRoutes({ oauth: o.oauth, store: o.store, log, onInstalled: o.onInstalled, paths: config, giveSecret: !!o.control }));
+  if (o.control) app.use(webControlRoutes({ core: o.control.core, store: o.store, options: o.control.options, unknownLink: o.control.unknownLink, onFailure: o.control.onFailure }));
 
   if (def.routes) app.use(def.routes(rt));
 
@@ -236,7 +237,7 @@ export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
       );
   }
 
-  app.use(staticSite(def.webDist));
+  app.use(staticSite(def.webDist, o.control?.options.page ?? null));
 
   return {
     app,

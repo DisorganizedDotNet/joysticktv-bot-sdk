@@ -5,7 +5,7 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createBot, defineCommands, type Bot } from "../../src";
+import { createBot, defineCommands, wordCommands, type Bot } from "../../src";
 import { MAX_WAIT_MS } from "../../src/runtime/outbox";
 import { fakeJoystick } from "./fake-joystick";
 
@@ -57,9 +57,9 @@ function world() {
   function bot(config: Record<string, unknown> = {}): { bot: Bot } {
     const b = createBot(
       {
-        info: { name: "Ping", slug: "ping", command: "ping", emoji: "🏓", operatorName: "Test", contactEmail: "" },
+        info: { name: "Ping", slug: "ping", emoji: "🏓", operatorName: "Test", contactEmail: "" },
         scopes: ["chat:read", "chat:write"],
-        commands: defineCommands({ status: { what: "Pong", reply: "chat" } }, { overlay: false }),
+        commands: wordCommands("ping", { "": { what: "Pong", reply: "chat" } }, { bareId: "status" }),
         handlers: { status: (ctx) => ctx.reply("pong") },
         onTip: (ctx, t) => {
           ctx.say(`thanks for ${t.amount}`);
@@ -95,7 +95,7 @@ function world() {
     const res = await b.bot.app.handle(new Request(`http://127.0.0.1/callback?code=${joystick.approve(channel)}&state=x`));
     expect(res.status).toBe(302);
     // A failed install redirects too, with the reason after the #: say so here, not at whatever the test waits for next.
-    expect(res.headers.get("location")).toStartWith(`/installed#c=${channel}&k=`);
+    expect(res.headers.get("location")).toBe(`/installed#c=${channel}`);
   };
   const tip = (channel: string, id: string, amount: number) => joystick.emit({ type: "tipped", id, channel_id: channel, text: "", data: { who: "kat", how_much: amount, tip_menu_item: null, is_test: false } });
   const chat = (channel: string, text: string, id: string) =>

@@ -22,14 +22,19 @@ SDK does the rest:
   `onStreamStart` and `onStreamEnd` once per stream. A restart mid-stream carries on in the same stream, and a start
   or end the bot missed is caught up from the stream status. `rt.isStreamer(channelId, username)` tells the channel's
   owner.
-- **Commands.** Parses `!word verb arguments`, checks who may run each verb, and calls your handler. `help`, a control
-  link and an overlay link are built in.
+- **Commands.** Matches messages to your commands (any trigger: `!points`, `!points board`, `?q`), checks who may run
+  each, parses typed arguments, and calls your handler. The commands are all yours; help and the overlay and control
+  links are helpers you offer under whatever command you like ([docs/commands.md](docs/commands.md)).
 - **Protection.** Per-viewer cooldowns, per-channel limits, blocked viewers, a pause switch, safe handling of viewer
   text, and paced outgoing chat. An event delivered twice is acted on once, and a message that isn't public is never
   answered in public chat.
 - **Joystick's REST API.** One typed method per documented endpoint: `rt.joystick(channelId).moderation.mute(id)`,
   `.tipMenus.list()`, `.followers()`, `.stream.update({ … })`.
-- **Streamer controls.** A settings schema and an HTTP API behind a secret link per channel, for a control page.
+- **Streamer controls (optional).** Settings, pause, blocked viewers and your own actions, reachable over an HTTP API
+  behind a secret per channel (for your control page, or a Discord bot), as chat commands, or in process
+  ([docs/control.md](docs/control.md)). The SDK serves no page.
+- **Nothing fixed.** Every timing, limit, address and text the SDK uses has a default a bot can change
+  ([docs/tuning.md](docs/tuning.md)).
 - **Storage.** One SQLite file per bot. The SDK migrates its own tables; yours use [Drizzle](https://orm.drizzle.team).
 - **Telemetry.** JSON logs, OpenTelemetry traces and metrics, an error hook and OpenFeature flags, none of it ever
   carrying usernames, chat text, tokens or control secrets.
@@ -43,10 +48,10 @@ apps isn't included.
 import { createBot, defineCommands } from "@disorganizeddotnet/joysticktv-bot-sdk";
 
 createBot({
-  info: { name: "Ping", slug: "ping", command: "ping", emoji: "🏓", operatorName: "You", contactEmail: "you@example.com" },
+  info: { name: "Ping", slug: "ping", emoji: "🏓", operatorName: "You", contactEmail: "you@example.com" },
   scopes: ["chat:read", "chat:write", "stream:read"],
-  commands: defineCommands({ status: { what: "Answers pong", reply: "chat" } }, { overlay: false }),
-  handlers: { status: (ctx) => ctx.reply("pong") },
+  commands: defineCommands({ ping: { trigger: "!ping", what: "Answers pong", reply: "chat" } }),
+  handlers: { ping: (ctx) => ctx.reply("pong") },
 }).start();
 ```
 
@@ -55,8 +60,9 @@ A viewer who types `!ping` gets `pong`.
 Scopes the SDK itself relies on: `stream:read` (tips, stream start and end, and the live check it makes every minute)
 and `chat:whisper:write` (control links and private replies; without it they fall back to chat or a hint).
 
-The streamer's install ends on `/installed`, and their control link opens `/control`. Those are pages of your bot's
-own site: point `webDist` at a built static site that has them, or those addresses answer "Not found".
+The streamer's install ends on `/installed` (with web control on, the channel's secret is in its fragment), and the
+control link opens `/control`. Those are pages of your bot's own site: point `webDist` at a built static site that has
+them, or those addresses answer "Not found".
 
 The bot reads its settings from the environment:
 
@@ -72,6 +78,7 @@ The bot reads its settings from the environment:
 | `SEND_INTERVAL_MS`, `SEND_QUEUE_MAX` | Pacing of outgoing chat per channel (default one message per 2000 ms, 5 command replies waiting) |
 | `API_REQUESTS_PER_MINUTE` | Web requests allowed per visitor (default 240) |
 | `ENABLE_TEST_ROUTES` | `true` adds routes that fake tips and chat. The server then answers this machine only, and it is refused unless `PUBLIC_URL` is a local address |
+| `JOYSTICK_API_URL`, `JOYSTICK_AUTHORIZE_URL`, `JOYSTICK_GATEWAY_URL`, `INSTALL_PATH`, `CALLBACK_PATH`, `INSTALLED_PAGE`, `HEALTH_PATH` | Joystick's addresses and the bot's own install and health paths ([docs/tuning.md](docs/tuning.md)) |
 
 The bot keeps its data in one SQLite file. The SDK creates and updates its own tables there; a bot's own tables are
 optional ([docs/migrations.md](docs/migrations.md)).
@@ -81,11 +88,12 @@ visitors and not the proxy.
 
 ## Stopping
 
-On SIGTERM or SIGINT the bot finishes what it is doing and exits by itself: handlers still running and queued chat get
-3 seconds, a token refresh Joystick hasn't answered gets up to 8, and your `onShutdown` up to 5. Give the process
-about 20 seconds before it is killed (a container's stop grace period, a service's stop timeout). Killed sooner, it
-loses nothing that is stored: tips are picked up again at the next start, and chat that was waiting to go out is
-sent then if it is less than two minutes old.
+On SIGTERM or SIGINT the bot finishes what it is doing and exits by itself: by default handlers still running and
+queued chat get 3 seconds, a token refresh Joystick hasn't answered gets up to 8, and your `onShutdown` up to 5
+(`shutdownDrainMs`, `shutdownRefreshWaitMs`, `shutdownHookMs`). Give the process about 20 seconds before it is killed
+(a container's stop grace period, a service's stop timeout). Killed sooner, it loses nothing that is stored: tips are
+picked up again at the next start, and chat that was waiting to go out is sent then if it is less than two minutes old
+(`outboxMaxWaitMs`).
 
 ## Connections
 
@@ -141,6 +149,7 @@ through OpenFeature: the SDK records, and your application decides where it goes
 | `@disorganizeddotnet/joysticktv-bot-sdk/testing` | the test harness |
 | `@disorganizeddotnet/joysticktv-bot-sdk/telemetry` | `withSpan`, the logger, flag and error types |
 | `@disorganizeddotnet/joysticktv-bot-sdk/commands`, `/settings`, `/types` | plain data a bot's web pages can import |
+| `@disorganizeddotnet/joysticktv-bot-sdk/control-client` | a typed client for the control API, for a page or a program such as a Discord bot |
 
 ## Testing a bot
 

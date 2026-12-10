@@ -1,4 +1,6 @@
+import type { Messages } from "./messages";
 import { hasLink } from "./safety/safe-text";
+import type { Tuning } from "./tuning";
 // Settings a streamer can change on the control page. Bots declare theirs; the SDK adds channel-wide ones.
 
 export type SettingDef =
@@ -49,23 +51,27 @@ export type SettingsValues<S extends SettingsSchema> = {
   [K in keyof S]: S[K] extends { type: "number" } ? number : S[K] extends { type: "boolean" } ? boolean : string;
 };
 
-/** Channel-wide protection settings every bot has. */
-export const builtInSettings = {
-  channelCommandsPerMinute: {
-    type: "number",
-    label: "Commands per minute (whole channel)",
-    help: "Commands past this in any minute are ignored. You and your mods skip this, but each of you can use any one command at most 20 times a minute.",
-    default: 20,
-    min: 1,
-    max: 120,
-  },
-  modsGetControlLink: {
-    type: "boolean",
-    label: "Mods can get this control link",
-    help: "Off: only you get the control link (whispered) with the control command. On: your mods can too. Anyone with the link can do everything here as you, so only turn this on if you trust your mods with that. Turning it off doesn't take the link back from anyone who already has it: use \"Reset control link\" for that.",
-    default: false,
-  },
-} satisfies SettingsSchema;
+/**
+ * The settings the SDK adds: the channel-wide command limit, and (with web control on) whether mods can get the control
+ * link. Labels come from the bot's messages, bounds from its tuning.
+ */
+export function builtInSettings(
+  m: Pick<Messages["settings"], "commandsPerMinuteLabel" | "commandsPerMinuteHelp" | "modsGetControlLinkLabel" | "modsGetControlLinkHelp">,
+  t: Pick<Tuning, "commandsPerMinuteDefault" | "commandsPerMinuteMax">,
+  webControl: boolean,
+): SettingsSchema {
+  return {
+    channelCommandsPerMinute: {
+      type: "number",
+      label: m.commandsPerMinuteLabel,
+      help: m.commandsPerMinuteHelp,
+      default: t.commandsPerMinuteDefault,
+      min: 1,
+      max: t.commandsPerMinuteMax,
+    },
+    ...(webControl ? { modsGetControlLink: { type: "boolean", label: m.modsGetControlLinkLabel, help: m.modsGetControlLinkHelp, default: false } as const } : {}),
+  };
+}
 
 /** Coerces one stored or submitted value to its definition, falling back to the default. */
 function coerce(def: SettingDef, v: unknown): number | boolean | string {

@@ -94,10 +94,11 @@ import { testBot } from "@disorganizeddotnet/joysticktv-bot-sdk/testing";
 const make = (opts: BotOptions) =>
   createBot(
     {
-      info: { name: "Ping", slug: "ping", command: "ping", emoji: "🏓", operatorName: "Consumer", contactEmail: "" },
+      info: { name: "Ping", slug: "ping", emoji: "🏓", operatorName: "Consumer", contactEmail: "" },
       scopes: ["chat:read", "chat:write"],
-      commands: defineCommands({ status: { what: "Answers pong", reply: "chat" } }, { overlay: false }),
-      handlers: { status: (ctx) => ctx.reply("pong") },
+      commands: defineCommands({ ping: { trigger: "!ping", what: "Answers pong", reply: "chat" } }),
+      handlers: { ping: (ctx) => ctx.reply("pong") },
+      control: { web: true },
     },
     opts,
   );
@@ -107,6 +108,9 @@ const said = t.take();
 if (said[0] !== "pong") throw new Error(`expected pong, got ${JSON.stringify(said)}`);
 if (parseTip({ type: "tipped", channel_id: "c", data: { who: "kat", how_much: 5 } })?.amount !== 5) throw new Error("parseTip");
 if (!installs) throw new Error("schema");
+t.install();
+const view = await t.control().view();
+if (!view.ok || view.data?.bot.slug !== "ping") throw new Error(`control view: ${JSON.stringify(view)}`);
 console.log("consumer ok");
 TS
   (
@@ -118,7 +122,7 @@ TS
     cat > built.ts <<'TS'
 import { createBot, defineCommands } from "./node_modules/@disorganizeddotnet/joysticktv-bot-sdk/dist/index.js";
 const bot = createBot(
-  { info: { name: "Built", slug: "built", command: "built", emoji: "📦", operatorName: "Consumer", contactEmail: "" }, scopes: [], commands: defineCommands({ status: { what: "s" } }, { overlay: false }), handlers: { status: () => {} } },
+  { info: { name: "Built", slug: "built", emoji: "📦", operatorName: "Consumer", contactEmail: "" }, scopes: [], commands: defineCommands({ status: { trigger: "!built", what: "s", reply: "whisper" } }), handlers: { status: () => {} } },
   { config: { dbPath: ":memory:" }, logSink: () => {} },
 );
 if (!bot.rt.store.pending.all) throw new Error("built package is missing its store");
@@ -126,6 +130,7 @@ console.log("built package ok");
 TS
     bun run built.ts
     node -e "import('@disorganizeddotnet/joysticktv-bot-sdk/commands').then((m) => { if (typeof m.defineCommands !== 'function') process.exit(1); console.log('node loads the web entry'); })"
+    node -e "import('@disorganizeddotnet/joysticktv-bot-sdk/control-client').then((m) => { if (typeof m.createControlClient !== 'function') process.exit(1); console.log('node loads the control client'); })"
   )
   rm -rf "$work"
 }

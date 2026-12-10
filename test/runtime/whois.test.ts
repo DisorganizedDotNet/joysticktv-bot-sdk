@@ -1,17 +1,18 @@
 // Telling whose channel a log line or bug report is about: each channel's streamer username (from chat) is saved, and
 // the control page shows a support code (the start of the channel id every log line carries).
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { createBot, defineCommands, type BotOptions } from "../../src";
+import { createBot, defineCommands, wordCommands, type BotOptions } from "../../src";
 import { testBot } from "../../src/testing/test-bot";
 
 
 const makeBot = (opts: BotOptions) =>
   createBot(
     {
-      info: { name: "Who", slug: "who", command: "who", emoji: "🔎", operatorName: "Test", contactEmail: "" },
+      info: { name: "Who", slug: "who", emoji: "🔎", operatorName: "Test", contactEmail: "" },
       scopes: ["chat:read", "chat:write"],
-      commands: defineCommands({ status: { what: "Pong", reply: "chat" } }, { overlay: false }),
-      handlers: { status: (ctx) => ctx.reply("pong") },
+      commands: wordCommands("who", { "": { what: "Pong", reply: "chat" }, control: { what: "Control link", who: "streamer", reply: "whisper" } }, { bareId: "status" }),
+      handlers: { status: (ctx) => ctx.reply("pong"), control: (ctx) => ctx.sendControlLink() },
+      control: { web: true, chat: { trigger: "!who" } },
     },
     opts,
   );
@@ -47,6 +48,7 @@ test("the streamer's name never reaches the logs", () => {
   t.install();
   t.chat("viewer1", "!who", { streamer: "SecretStreamerName" });
   t.chat("SecretStreamerName", "!who control", { streamer: "SecretStreamerName", badges: ["streamer"] });
+  t.chat("SecretStreamerName", "!who block SecretStreamerName", { streamer: "SecretStreamerName", badges: ["streamer"] });
   expect(logged.join("\n")).not.toContain("SecretStreamerName");
 });
 
@@ -54,6 +56,6 @@ test("the control page shows a support code: the start of the channel id", async
   const t = testBot(makeBot);
   t.install();
   t.chat("viewer1", "hello");
-  const { data } = await t.api.api.control({ secret: t.secret() }).get();
-  expect(data!.supportCode).toBe(t.CHANNEL.slice(0, 8).toLowerCase());
+  const r = await t.control().view();
+  expect(r.ok && r.data!.supportCode).toBe(t.CHANNEL.slice(0, 8).toLowerCase());
 });

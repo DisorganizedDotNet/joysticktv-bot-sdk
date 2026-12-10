@@ -1,7 +1,7 @@
 // What the SDK does with the events and actions Joystick really has: uninstalls, edited messages, messages that aren't
 // public, repeated deliveries, refused actions, moderation, and the REST endpoints.
 import { afterEach, expect, test } from "bun:test";
-import { createBot, defineCommands, eventData, joystickClient, parseChatEdit, parseStreamEvent, type BotOptions, type ChatEdit, type JoystickApi } from "../../src";
+import { createBot, defineCommands, wordCommands, eventData, joystickClient, parseChatEdit, parseStreamEvent, type BotOptions, type ChatEdit, type JoystickApi } from "../../src";
 import { loadConfig } from "../../src/runtime/config";
 import { Gateway, type GatewayInstall } from "../../src/joystick/gateway";
 import { createOAuth, type OAuth } from "../../src/joystick/oauth";
@@ -16,9 +16,9 @@ function make(seen: Seen) {
   return (opts: BotOptions) =>
     createBot(
       {
-        info: { name: "Echo", slug: "echo", command: "echo", emoji: "🔊", operatorName: "Test", contactEmail: "" },
+        info: { name: "Echo", slug: "echo", emoji: "🔊", operatorName: "Test", contactEmail: "" },
         scopes: ["chat:read", "chat:write"],
-        commands: defineCommands({ status: { what: "Pong", reply: "chat" } }, { overlay: false }),
+        commands: wordCommands("echo", { "": { what: "Pong", reply: "chat" } }, { bareId: "status" }),
         handlers: { status: (ctx) => (seen.pings++, ctx.reply("pong")) },
         onChat: (_ctx, chat) => void seen.chats.push(`${chat.visibility}:${chat.text}`),
         onChatEdit: (_ctx, edit) => void seen.edits.push(edit),

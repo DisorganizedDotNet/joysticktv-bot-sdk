@@ -7,7 +7,7 @@ import { minimalCommands, testBot } from "../../src/testing/test-bot";
 const makeBot = (clientIp?: BotDefinition<{}>["clientIp"]) => (opts: BotOptions) =>
   createBot(
     {
-      info: { name: "Edge", slug: "edge", command: "edge", emoji: "☁️", operatorName: "Test", contactEmail: "" },
+      info: { name: "Edge", slug: "edge", emoji: "☁️", operatorName: "Test", contactEmail: "" },
       scopes: ["chat:read"],
       ...minimalCommands,
       clientIp,

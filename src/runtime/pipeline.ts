@@ -3,34 +3,21 @@ import { overlaySizeText } from "./types";
 import { isTipEvent, parseChat, parseChatEdit, parsePresence, parseStreamEvent, parseTip, type Chat, type Roles, type Tip } from "../joystick/events";
 import { Cooldowns, WindowLimiter } from "./safety/limits";
 import { usernameShaped, ViewerInput } from "./safety/safe-text";
-import { defaultReply, parseArgs, usage, type ReplyMode, type VerbSpec } from "./commands";
+import { matchCommand, parseArgs, startsWithCommandWord, usage, type CommandDef, type CommandSpec, type Who } from "./commands";
+import type { ControlCore } from "./control";
+import type { Messages } from "./messages";
+import type { Tuning } from "./tuning";
 import { safeErrorHook, type ErrorHook } from "../telemetry/errors";
 import { createLogger, type Logger } from "../telemetry/log";
 import { createMetrics, type CommandOutcome, type Metrics } from "../telemetry/metrics";
 import { withSpan } from "../telemetry/tracing";
 import type { SettingsSchema } from "./settings";
-import type { BotDefinition, Role, Runtime } from "./types";
+import type { BotDefinition, Runtime } from "./types";
 
+/** Joystick's scope for whispers: without it, a whispered reply goes to chat instead. */
 export const WHISPER_SCOPE = "chat:whisper:write";
-/** Seconds a viewer waits between `!<word> help` (or an unknown verb, which answers with help). */
-export const HELP_COOLDOWN = 30;
-/** Longest whisper or chat line the help reply sends at once; longer help goes out in parts. */
-const HELP_CHUNK = 400;
-/**
- * How long a run of a tip's handler holds the tip before anyone else may take it. A sync handler finishes at once; an
- * async one renews this while it runs. It is also how long a tip waits after the process handling it died.
- */
-export const TIP_LEASE_MS = 30_000;
-/** How long to wait before each retry of a tip whose handler failed. After the last one the tip is given up on. */
-export const TIP_RETRY_MS = [2_000, 10_000, 60_000, 300_000, 900_000];
-/** An async handler still running after this long stops being protected: its tip may be started again. */
-export const TIP_HANDLER_TIMEOUT_MS = 120_000;
-/** Tips waiting in memory because the database couldn't take them (it was locked). Past this, the oldest is dropped. */
-export const TIP_PARKED_MAX = 1000;
-/** Each mod may run each command at most this often per minute. */
-export const MOD_COMMANDS_PER_MINUTE = 20;
 
-const hasRole = (roles: Roles, who: Role) =>
+const hasRole = (roles: Roles, who: Who) =>
   who === "everyone" ||
   (who === "subscribers" && (roles.subscriber || roles.mod)) ||
   (who === "mods" && roles.mod) ||
@@ -51,15 +38,50 @@ export function createPipeline<S extends SettingsSchema>(
    * at all (`createBot` supplies it). The default runs it plainly.
    */
   atomic: (fn: () => void) => void = (fn) => fn(),
+  o: {
+    tuning: Tuning;
+    messages: Messages;
+    /** Control, when the bot offers it: the core, its chat options, and the channel's web link (null when web is off). */
+    control?: { core: ControlCore; chat?: { trigger: string; actions?: string[]; names?: Partial<Record<string, string>> }; link(channelId: string): string | null };
+  },
 ) {
+  const t = o.tuning;
+  const m = o.messages;
   const cooldowns = new Cooldowns(rt.clock);
-  const channelLimit = new WindowLimiter(60_000, rt.clock);
-  const modLimit = new WindowLimiter(60_000, rt.clock);
-  const word = def.info.command.toLowerCase();
-  const bang = `!${word}`;
-  const verbs = def.commands.verbs as Record<string, VerbSpec>;
+  // The command limits are per minute, as their settings say.
+  const MINUTE = 60_000;
+  const channelLimit = new WindowLimiter(MINUTE, rt.clock, t.limiterMaxKeys);
+  const modLimit = new WindowLimiter(MINUTE, rt.clock, t.limiterMaxKeys);
   const handlers = def.handlers as Record<string, (ctx: any, args: any) => void | Promise<void>>;
-  const helpSpec: VerbSpec = { what: "Lists the commands", reply: "whisper", cooldown: HELP_COOLDOWN };
+  /**
+   * Everything a message can match: the bot's commands, and (with chat control) its control actions as
+   * `<trigger> <word>` commands, under ids `control:<action>` that no bot command can take.
+   */
+  const chatControl = chatControlCommands();
+  const spec: CommandSpec = { commands: { ...def.commands.commands, ...chatControl }, ...(def.commands.onUnmatched ? { onUnmatched: def.commands.onUnmatched } : {}) };
+  const CONTROL = "control:";
+
+  function chatControlCommands(): Record<string, CommandDef> {
+    const chat = o.control?.chat;
+    if (!chat) return {};
+    const infos = o.control!.core.list();
+    const names: Record<string, string> = { "settings.set": "set", ...(chat.names as Record<string, string> | undefined) };
+    const ids = chat.actions ?? infos.filter((a) => a.id !== "view" && a.id !== "access.replace").map((a) => a.id);
+    const out: Record<string, CommandDef> = {};
+    for (const id of ids) {
+      const info = infos.find((a) => a.id === id);
+      if (!info) throw new Error(`control.chat.actions: there's no action "${id}"`);
+      const chatWord = names[id] ?? id;
+      if (!/^\S+$/.test(chatWord)) throw new Error(`control.chat.names: "${chatWord}" isn't one word`);
+      const args = id === "settings.set" ? [{ name: "setting", kind: "word", optional: false }, { name: "value", kind: "text", optional: false }] : info.args;
+      out[`${CONTROL}${id}`] = { trigger: `${chat.trigger} ${chatWord}`, what: info.what, args: args as CommandDef["args"], who: info.who === "mods" ? "mods" : "streamer", reply: "chat" };
+    }
+    for (const [id, c] of Object.entries(out)) {
+      const clash = Object.entries(def.commands.commands as Record<string, CommandDef>).find(([, b]) => b.trigger.trim().toLowerCase().split(/\s+/).join(" ") === c.trigger.trim().toLowerCase().split(/\s+/).join(" "));
+      if (clash) throw new Error(`control action "${id.slice(CONTROL.length)}" in chat ("${c.trigger}") clashes with command "${clash[0]}"`);
+    }
+    return out;
+  }
 
   // Counts since the last heartbeat (see `takeStats`): numbers only.
   const blank = () => ({ gateway_errors: 0, tips: 0, tips_dup: 0, tips_test: 0, tips_unreadable: 0, tips_retried: 0, tips_abandoned: 0, chats: 0, chats_dup: 0, chats_not_public: 0, chat_edits: 0, commands: 0, presence: 0, stream_events: 0, unknown_events: 0, handler_errors: 0 });
@@ -96,8 +118,8 @@ export function createPipeline<S extends SettingsSchema>(
 
   // ---------- tips: taken in before they're handled, and tried again if handling fails ----------
   /** How many times a tip's handler may be started: once, plus the bot's retries (a whole number from 0 to 5). */
-  const retries = Number.isFinite(def.tipRetries) ? Math.floor(def.tipRetries as number) : TIP_RETRY_MS.length;
-  const maxStarts = 1 + Math.max(0, Math.min(retries, TIP_RETRY_MS.length));
+  const retries = Number.isFinite(def.tipRetries) ? Math.floor(def.tipRetries as number) : t.tipRetryMs.length;
+  const maxStarts = 1 + Math.max(0, Math.min(retries, t.tipRetryMs.length));
   /** Async tip handlers running in this process, by tip id: which run it is and the timer keeping its hold alive. */
   const runningTips = new Map<string, { run: number; since: number; timer: ReturnType<typeof setInterval> }>();
   /** Tips whose handler finished but whose row couldn't be removed yet (the database was busy): id → run. */
@@ -205,7 +227,7 @@ export function createPipeline<S extends SettingsSchema>(
       fail(where, tip.channelId)(e);
       if (!pendingId) return;
       guarded(tip, "a tip's failed run", () => {
-        const wait = TIP_RETRY_MS[start - 1];
+        const wait = t.tipRetryMs[start - 1];
         if (start >= maxStarts || wait === undefined) return void (abandonTip(tip, pendingId, start, { error: errorText(e) }) || lateResult("failed"));
         if (!rt.store.pending.failed(pendingId, start, errorText(e), wait)) return lateResult("failed");
         log.warn("tip.retry_scheduled", "a tip's handler failed; it will be run again", {
@@ -242,13 +264,13 @@ export function createPipeline<S extends SettingsSchema>(
         const id = pendingId;
         const since = rt.clock.now();
         timer = setInterval(() => {
-          if (rt.clock.now() - since > TIP_HANDLER_TIMEOUT_MS) return release(); // the retry pass says so when it takes it
+          if (rt.clock.now() - since > t.tipHandlerTimeoutMs) return release(); // the retry pass says so when it takes it
           try {
-            if (!rt.store.pending.renew(id, start, TIP_LEASE_MS)) release(); // another run took it, or it was given up on
+            if (!rt.store.pending.renew(id, start, t.tipLeaseMs)) release(); // another run took it, or it was given up on
           } catch {
             // The database was busy: the next renewal, or the hold running out, settles it.
           }
-        }, TIP_LEASE_MS / 3);
+        }, t.tipLeaseMs / 3);
         runningTips.set(id, { run: start, since, timer });
       }
       // The tracked promise never rejects: both outcomes are handled here, and neither may throw out.
@@ -267,13 +289,13 @@ export function createPipeline<S extends SettingsSchema>(
     const id = tip.eventId!;
     let fresh: boolean;
     try {
-      fresh = rt.store.pending.accept(id, "tipped", tip.channelId, tip as unknown as Record<string, unknown>, TIP_LEASE_MS);
+      fresh = rt.store.pending.accept(id, "tipped", tip.channelId, tip as unknown as Record<string, unknown>, t.tipLeaseMs);
     } catch (e) {
       // Said once, when it was first held. "failing": it can't be stored for a reason other than a busy database.
       if (alreadyParked) return isBusy(e) ? "waiting" : "failing";
       if (parked.some((t) => t.eventId === id)) return "waiting";
       parked.push(tip);
-      if (parked.length > TIP_PARKED_MAX) {
+      if (parked.length > t.tipsParkedMax) {
         const lost = parked.shift()!;
         log.error("tip.lost", "too many tips are waiting for the database: the oldest was dropped and NOT counted", { channel: lost.channelId, event_id: lost.eventId, amount: lost.amount });
         onError(new Error("a tip was dropped because the database stayed unavailable"), { where: "tip", channelId: lost.channelId });
@@ -289,51 +311,6 @@ export function createPipeline<S extends SettingsSchema>(
     return "taken";
   }
 
-  function controlLink(chat: Chat) {
-    // The link gives everything the streamer can do, so mods only get it if the streamer allows it.
-    const allowed =
-      chat.roles.streamer ||
-      (chat.roles.mod &&
-        !rt.store.blocks.has(chat.channelId, chat.username) &&
-        (rt.settingsFor(chat.channelId) as Record<string, unknown>).modsGetControlLink === true);
-    // One line per use (no names, never the link), so a missing whisper can be traced in the logs.
-    const note = (step: string) => log.info("control.command", step, { channel: chat.channelId });
-    const said = (step: string) => (note(step), void hint());
-    if (!allowed) return note(`refused (streamer=${chat.roles.streamer}, mod=${chat.roles.mod})`);
-    if (cooldowns.hit(`${chat.channelId}:control`, 30)) return note("ignored (asked again within 30s)");
-    // The link goes out only as a private whisper (through Joystick's REST API). Joystick refuses public bot messages
-    // that link to a domain it hasn't allowed, so the public reply never carries a link: without the whisper permission,
-    // or if the whisper fails, it says where to get the link instead (approving the bot again on its own page shows it).
-    const hint = () =>
-      isPublic(chat) &&
-      rt.say(
-        chat.channelId,
-        chat.roles.streamer
-          ? `🔒 Your ${def.info.name} control page: in Joystick's Bot Marketplace open ${def.info.name}, press About Bot, then "Install on Joystick.tv" and approve. The page after that shows your private control link.`
-          : `🔒 Ask the streamer for the ${def.info.name} control link: it's on their control page and install page.`,
-        "command",
-        undefined,
-        { evenIfPaused: true },
-      );
-    const row = rt.store.channels.get(chat.channelId);
-    if (!row.scope?.split(/\s+/).includes(WHISPER_SCOPE)) return said("no whisper permission: posted the hint");
-    const text = `🔒 ${def.info.name} control page: ${rt.controlUrl(row.controlSecret)}`;
-    note("whispering the link");
-    rt.joystickApi(chat.channelId, "POST", "/chat/whispers", { username: chat.username, text }).then((r) => {
-      note(`whisper answered ${JSON.stringify({ sent: (r as any)?.sent })}`);
-      // Accepted but not delivered: the streamer still needs to know where the link is.
-      if ((r as any)?.sent === false) hint();
-    }).catch((e) => {
-      // Never log the text: it holds the secret.
-      // Only the message, with the secret cut out: the error's other fields (e.g. the response body) aren't logged.
-      log.error("control.whisper_failed", "control-link whisper failed", {
-        channel: chat.channelId,
-        detail: e instanceof Error ? e.message.replaceAll(row.controlSecret, "…") : "error",
-      });
-      hint();
-    });
-  }
-
   const hasWhisper = (channelId: string) => !!rt.store.channels.find(channelId)?.scope?.split(/\s+/).includes(WHISPER_SCOPE);
 
   /**
@@ -341,53 +318,69 @@ export function createPipeline<S extends SettingsSchema>(
    * instead. Without the whisper permission everything goes to chat right away, so it keeps its place in order.
    * With `allowChat` false (the message asked wasn't public) nothing ever falls back to chat: it's dropped instead.
    */
-  function whisperOrChat(channelId: string, username: string, allowChat: boolean, ...texts: string[]) {
-    const toChat = (text: string) => void (allowChat && rt.say(channelId, text, "command"));
+  function whisperOrChat(channelId: string, username: string, allowChat: boolean, texts: string[], evenIfPaused = false) {
+    const toChat = (text: string) => void (allowChat && rt.say(channelId, text, "command", undefined, { evenIfPaused }));
     if (!hasWhisper(channelId)) return texts.forEach(toChat);
     void (async () => {
       for (const text of texts) if (!(await rt.whisper(channelId, username, text))) toChat(text);
     })();
   }
 
-  function overlayLink(chat: Chat) {
+  /**
+   * Sends a link only by whisper (Joystick drops public bot messages that link to a domain it hasn't allowed). Without
+   * the whisper permission, or if the whisper fails, `elsewhere` (where to find it, never the link) goes to chat instead.
+   */
+  function whisperLink(chat: Chat, what: string, text: string, elsewhere: string) {
+    const ch = chat.channelId;
+    const note = (step: string) => log.info("link.sent", step, { channel: ch, link: what });
+    const hint = () => isPublic(chat) && rt.say(ch, elsewhere, "command", undefined, { evenIfPaused: true });
+    if (!hasWhisper(ch)) return note("no whisper permission: said where it is"), void hint();
+    note("whispering");
+    rt.whisper(ch, chat.username, text).then(
+      (ok) => void (ok || (note("whisper refused: said where it is"), hint())),
+      // Never logged: the text can hold a secret.
+      () => void (note("whisper failed: said where it is"), hint()),
+    );
+  }
+
+  function sendControlLink(chat: Chat) {
+    const ch = chat.channelId;
+    const link = o.control?.link(ch) ?? null;
+    if (!link) return log.info("link.sent", "control link asked for, but web control is off", { channel: ch });
+    // The link gives everything the streamer can do, so mods only get it if the streamer allows it.
+    const allowed =
+      chat.roles.streamer ||
+      (chat.roles.mod && !rt.store.blocks.has(ch, chat.username) && (rt.settingsFor(ch) as Record<string, unknown>).modsGetControlLink === true);
+    if (!allowed) return log.info("link.sent", "control link refused", { channel: ch });
+    if (cooldowns.hit(`${ch}:control-link:${chat.username.toLowerCase()}`, t.linkResendSeconds)) return;
+    const name = def.info.name;
+    whisperLink(chat, "control", m.controlLink({ name, url: link }), chat.roles.streamer ? m.controlLinkElsewhereStreamer({ name }) : m.controlLinkElsewhereMod({ name }));
+  }
+
+  function sendOverlayLink(chat: Chat) {
     const ch = chat.channelId;
     if (!chat.roles.mod || rt.store.blocks.has(ch, chat.username)) return;
     const url = def.overlayUrl?.(ch);
-    if (!url || cooldowns.hit(`${ch}:overlay:${chat.username.toLowerCase()}`, 30)) return;
-    // Like the control link: never in public chat (Joystick drops bot messages that carry links), so say where it is instead.
-    const hint = () =>
-      isPublic(chat) &&
-      rt.say(ch, `🖥️ The ${def.info.name} overlay link is on ${chat.roles.streamer ? "your" : "the streamer's"} control page (${bang} control).`, "command", undefined, { evenIfPaused: true });
-    if (!hasWhisper(ch)) return void hint();
-    const size = def.overlaySize ? `, ${overlaySizeText(def.overlaySize)}` : "";
-    const note = def.overlayNote?.(ch);
-    void rt.whisper(ch, chat.username, `🖥️ ${def.info.name} overlay for OBS (Browser Source${size}): ${url}`).then((ok) => {
-      if (!ok) return void hint();
-      if (note) void rt.whisper(ch, chat.username, note);
-    });
+    if (!url || cooldowns.hit(`${ch}:overlay-link:${chat.username.toLowerCase()}`, t.linkResendSeconds)) return;
+    const name = def.info.name;
+    const size = def.overlaySize ? overlaySizeText(def.overlaySize) : "";
+    whisperLink(chat, "overlay", m.overlayLink({ name, url, size }), m.overlayLinkElsewhere({ name, asker: chat.roles.streamer ? "streamer" : "mod" }));
+    const extra = def.overlayNote?.(ch);
+    if (extra && hasWhisper(ch)) void rt.whisper(ch, chat.username, extra);
   }
 
-  /** The commands this person can use, as `!word verb args` in chat style, then the bot's `about` intro. */
+  /** The commands this person can use, in chat style, after the bot's `about`, split to fit. */
   function helpText(chat: Chat): string[] {
-    const can = (v: VerbSpec) => hasRole(chat.roles, v.who ?? "everyone");
-    const settings = rt.settingsFor(chat.channelId) as Record<string, unknown>;
-    const { status, ...rest } = verbs;
-    const lines = [
-      ...(status && can(status) ? [bang] : []),
-      `${bang} help`,
-      ...Object.entries(rest)
-        .filter(([, v]) => can(v))
-        .map(([verb, v]) => usage(word, verb, v, "chat")),
-    ];
-    if (chat.roles.mod && def.commands.overlay) lines.push(`${bang} overlay`);
-    if (chat.roles.streamer || (chat.roles.mod && settings.modsGetControlLink === true)) lines.push(`${bang} control`);
+    const lines = Object.values(spec.commands)
+      .filter((c) => hasRole(chat.roles, c.who ?? "everyone"))
+      .map((c) => usage(c, "chat"));
     const about = def.about?.(rt.channel(chat.channelId));
-    const head = `${def.info.emoji} ${about ? `${about} ` : ""}Commands: `;
+    const head = m.helpStart({ emoji: def.info.emoji, about });
     const out: string[] = [];
     let cur = head;
     for (const l of lines) {
-      const next = cur === head ? cur + l : `${cur} · ${l}`;
-      if (next.length > HELP_CHUNK && cur !== head) (out.push(cur), (cur = `${def.info.emoji} ${l}`));
+      const next = cur === head ? cur + l : `${cur}${m.helpSeparator}${l}`;
+      if (next.length > t.helpChunkChars && cur !== head) (out.push(cur), (cur = `${m.helpMore({ emoji: def.info.emoji })}${l}`));
       else cur = next;
     }
     out.push(cur);
@@ -408,7 +401,7 @@ export function createPipeline<S extends SettingsSchema>(
         log.info("chat.visibility", "chat message that isn't public", { channel: chat.channelId, visibility: chat.visibility.slice(0, 40) });
       }
     }
-    // Whose channel this is, so whoever runs the bot can tell channels apart. Joystick names the streamer on chat messages.
+    // Whose channel this is. Joystick names the streamer on chat messages.
     const owner = chat.streamer ? usernameShaped(chat.streamer) : null;
     if (owner) {
       try {
@@ -424,64 +417,87 @@ export function createPipeline<S extends SettingsSchema>(
     }
     const onChat = def.onChat;
     if (onChat && !rt.store.blocks.has(chat.channelId, chat.username)) run("onChat", chat.channelId, () => onChat(rt.channel(chat.channelId), chat));
-    const [first = "", ...rest] = chat.text.trim().split(/\s+/);
-    if (first.toLowerCase() !== bang) return;
-    const asked = rest[0]?.toLowerCase();
 
-    // Built-in verbs that answer even while the bot is paused: links go out by whisper only.
-    if (asked === "control") return controlLink(chat);
-    if (asked === "overlay" && def.commands.overlay) return overlayLink(chat);
-
-    // The bare word is `status`; anything the bot doesn't know answers with help (so a typo shows the commands).
-    let verb = asked === undefined ? "status" : asked;
-    let spec: VerbSpec | undefined = verb === "status" && asked !== undefined ? undefined : Object.hasOwn(verbs, verb) ? verbs[verb] : undefined;
-    if (!spec) (verb = "help"), (spec = helpSpec);
-    const tokens = asked === undefined || verb === "help" ? [] : rest.slice(1);
+    // Which command, if any: the longest trigger the message starts with.
+    let found = matchCommand(spec, chat.text);
+    if (found) {
+      const c = spec.commands[found.id]!;
+      // Extra words after a trigger that takes none ("!points typo" matching "!points") are really an unknown command:
+      // that goes to onUnmatched when the bot has one. Arguments that don't fit a command that takes some get its usage.
+      if (spec.onUnmatched && found.tokens.length && !(c.args ?? []).length) found = null;
+    }
+    if (!found) {
+      if (!spec.onUnmatched || !startsWithCommandWord(spec, chat.text)) return;
+      found = { id: spec.onUnmatched, tokens: [] };
+    }
+    const id = found.id;
+    const cmd = spec.commands[id]!;
+    // Words after a command that takes none are just chat ("!lurk back later"): it runs as if they weren't there.
+    const tokens = (cmd.args ?? []).length ? found.tokens : [];
 
     const ch = chat.channelId;
     const user = chat.username.toLowerCase();
     const privileged = chat.roles.mod;
+    const isControl = id.startsWith(CONTROL);
 
-    // `verb` is one of the bot's own verbs or "help" by now, never what the viewer typed.
-    const outcome = (o: CommandOutcome) => metrics.command(verb, o);
+    // `id` is one of the bot's own command ids (or a control action) by now, never what the viewer typed.
+    const outcome = (x: CommandOutcome) => metrics.command(id, x);
     if (rt.store.blocks.has(ch, chat.username)) return outcome("blocked");
-    if (rt.store.channels.get(ch).paused) return outcome("paused");
-    if (!hasRole(chat.roles, spec.who ?? "everyone")) return outcome("not_allowed");
+    // Control actions still work while paused: resuming is one of them.
+    const paused = rt.store.channels.get(ch).paused;
+    if (paused && !isControl && !cmd.whilePaused) return outcome("paused");
+    if (!hasRole(chat.roles, cmd.who ?? "everyone")) return outcome("not_allowed");
 
     const settings = rt.settingsFor(ch) as Record<string, unknown>;
-    const key = `${ch}:${verb}`;
+    const key = `${ch}:${id}`;
     // Mods skip viewer cooldowns, but a rogue or hijacked mod account still can't make the bot flood chat.
-    if (privileged && !modLimit.allow(`${key}:${user}`, MOD_COMMANDS_PER_MINUTE)) return outcome("mod_limit");
+    if (privileged && !modLimit.allow(`${key}:${user}`, t.modCommandsPerMinute)) return outcome("mod_limit");
     if (!privileged) {
       // Cooldown first, so one viewer spamming a command can't use up the whole channel's budget.
-      const cooldown = Number(settings[`cooldown:${verb}`] ?? spec.cooldown ?? 0);
+      const cooldown = Number(settings[`cooldown:${id}`] ?? cmd.cooldown ?? 0);
       if (cooldowns.hit(`${key}:${user}`, cooldown)) return outcome("cooldown");
-      const perMinute = Number(settings.channelCommandsPerMinute ?? 20);
-      if (spec.channelLimit !== false && !channelLimit.allow(ch, perMinute)) return outcome("channel_limit");
+      const perMinute = Number(settings.channelCommandsPerMinute ?? t.commandsPerMinuteDefault);
+      if (cmd.channelLimit !== false && !channelLimit.allow(ch, perMinute)) return outcome("channel_limit");
     }
-    if (cooldowns.hit(`${key}:channel`, spec.channelCooldown ?? 0)) return outcome("cooldown");
+    if (cooldowns.hit(`${key}:channel`, cmd.channelCooldown ?? 0)) return outcome("cooldown");
 
     stats.commands++;
     // A command sent in a message that isn't public is never answered in public chat.
     const publicOk = isPublic(chat);
-    const whisper = (text: string) => whisperOrChat(ch, chat.username, publicOk, text);
-    if (verb === "help") return outcome("help"), whisperOrChat(ch, chat.username, publicOk, ...helpText(chat));
-
-    const parsed = parseArgs(spec, tokens);
-    if (!parsed) return outcome("bad_arguments"), whisper(`${def.info.emoji} Usage: ${usage(word, verb, spec, "chat")}`);
+    const whisper = (text: string) => whisperOrChat(ch, chat.username, publicOk, [text], !!cmd.whilePaused || isControl);
+    const parsed = parseArgs(cmd, tokens);
+    if (!parsed) return outcome("bad_arguments"), whisper(m.usage({ emoji: def.info.emoji, line: usage(cmd, "chat") }));
     outcome("ran");
 
     const base = rt.channel(ch);
-    const mode: ReplyMode = defaultReply(verb, spec) ?? "whisper";
-    const handler = handlers[verb]!;
-    run(`${bang} ${verb}`, ch, () =>
+    const reply = (text: string) =>
+      cmd.reply === "chat" && publicOk ? void rt.say(ch, text, "command", undefined, { evenIfPaused: !!cmd.whilePaused }) : whisper(text);
+
+    if (isControl) {
+      const action = id.slice(CONTROL.length);
+      const args = action === "settings.set" ? { values: { [String((parsed.setting as { raw: string }).raw)]: (parsed.value as { raw: string }).raw } } : parsed;
+      const actor = { role: chat.roles.streamer ? "streamer" : "mod", name: chat.username, via: "chat" } as const;
+      void o.control!.core.run(ch, actor, action, args, fail(`control ${action}`, ch)).then((r) => {
+        const text = `${def.info.emoji} ${r.ok ? (r.message ?? m.control.done) : r.message}`;
+        // Answered even while paused: pausing and resuming are control actions too.
+        if (r.ok && cmd.reply === "chat" && publicOk) rt.say(ch, text, "command", undefined, { evenIfPaused: true });
+        else whisper(text);
+      });
+      return;
+    }
+
+    const handler = handlers[id]!;
+    run(`command:${id}`, ch, () =>
       handler(
         {
           ...base,
           user: { username: chat.username, roles: chat.roles },
           args: tokens.map((a) => new ViewerInput(a)),
-          reply: (text: string) => (mode === "chat" && publicOk ? base.say(text, "command") : whisper(text)),
+          reply,
           fail: whisper,
+          help: () => whisperOrChat(ch, chat.username, publicOk, helpText(chat), !!cmd.whilePaused),
+          sendOverlayLink: () => sendOverlayLink(chat),
+          sendControlLink: () => sendControlLink(chat),
         },
         parsed,
       ),
@@ -653,7 +669,7 @@ export function createPipeline<S extends SettingsSchema>(
         if (outcome !== "failing") continue;
         parked.push(head);
         // Still said now and then: it is lost if the bot stops, and somebody has to look at why.
-        if (rt.clock.now() - failingSaidAt >= 60_000) {
+        if (rt.clock.now() - failingSaidAt >= t.failingTipNoticeMs) {
           failingSaidAt = rt.clock.now();
           log.error("tip.intake_failing", "a tip held in memory still can't be stored, and not because the database is busy: it is lost if the bot stops", { channel: head.channelId, event_id: head.eventId, held: parked.length });
         }
@@ -671,7 +687,7 @@ export function createPipeline<S extends SettingsSchema>(
         if (mine) {
           // This process is running it. Its hold lapsed anyway (the database or the event loop was busy), which is no
           // reason to start it a second time here, unless it has run past the time limit.
-          if (rt.clock.now() - mine.since <= TIP_HANDLER_TIMEOUT_MS) continue;
+          if (rt.clock.now() - mine.since <= t.tipHandlerTimeoutMs) continue;
           clearInterval(mine.timer);
           runningTips.delete(row.id);
           log.warn("tip.handler_slow", "a tip's handler is still running after the time limit: the tip is started again", { channel: row.channelId, event_id: row.id, run: mine.run });
@@ -680,7 +696,7 @@ export function createPipeline<S extends SettingsSchema>(
         try {
           if (row.type !== "tipped" || !def.onTip) {
             // Not this bot's to handle as it is built now. Kept, looked at again in an hour, and said once.
-            rt.store.pending.postpone(row.id, NO_HANDLER, 3_600_000);
+            rt.store.pending.postpone(row.id, NO_HANDLER, t.tipNoHandlerRetryMs);
             if (!warned.has(row.type)) (warned.add(row.type), log.warn("pending.unhandled", "stored events have no handler in this bot; they are kept for 30 days", { type: row.type.slice(0, 40) }));
             continue;
           }
@@ -695,7 +711,7 @@ export function createPipeline<S extends SettingsSchema>(
             log.info("tip.dropped_blocked", "a waiting tip was dropped: its viewer has been blocked since", { channel: tip.channelId, event_id: row.id });
             continue;
           }
-          if (!rt.store.pending.claim(row, TIP_LEASE_MS)) continue; // another process, or another pass, took it
+          if (!rt.store.pending.claim(row, t.tipLeaseMs)) continue; // another process, or another pass, took it
           stats.tips_retried++;
           metrics.retried("tipped");
           deliverTip(tip, row.id, row.attempts + 1, row.receivedAt);

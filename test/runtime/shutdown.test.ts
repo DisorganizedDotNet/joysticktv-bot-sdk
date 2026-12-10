@@ -7,7 +7,7 @@ import { minimalCommands, testBot } from "../../src/testing/test-bot";
 const makeBot = (opts: BotOptions) =>
   createBot(
     {
-      info: { name: "Stop", slug: "stop", command: "stop", emoji: "🛑", operatorName: "Test", contactEmail: "" },
+      info: { name: "Stop", slug: "stop", emoji: "🛑", operatorName: "Test", contactEmail: "" },
       scopes: ["chat:read"],
       ...minimalCommands,
     },
@@ -30,7 +30,7 @@ test("shutdown closes the database and exits once, without waiting when nothing 
 test("onShutdown runs after the bot has stopped and before the process exits, and a failure in it still exits", async () => {
   const order: string[] = [];
   const makeWith = (onShutdown: () => Promise<void>) => (opts: BotOptions) =>
-    createBot({ info: { name: "Stop", slug: "stop2", command: "stop", emoji: "🛑", operatorName: "Test", contactEmail: "" }, scopes: [], ...minimalCommands, onShutdown }, { ...opts, logSink: () => {} });
+    createBot({ info: { name: "Stop", slug: "stop2", emoji: "🛑", operatorName: "Test", contactEmail: "" }, scopes: [], ...minimalCommands, onShutdown }, { ...opts, logSink: () => {} });
 
   const t = testBot(
     makeWith(async () => {

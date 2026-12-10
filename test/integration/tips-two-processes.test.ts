@@ -6,7 +6,7 @@ import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createBot, type BotOptions, type Tip } from "../../src";
-import { TIP_RETRY_MS } from "../../src/runtime/pipeline";
+import { DEFAULT_TUNING } from "../../src/runtime/tuning";
 import { minimalCommands } from "../../src/testing";
 
 const files: string[] = [];
@@ -19,7 +19,7 @@ afterEach(() => {
   for (const p of files.splice(0)) for (const f of [p, `${p}-wal`, `${p}-shm`]) rmSync(f, { force: true });
 });
 
-const info = (slug: string) => ({ name: "Two", slug, command: "two", emoji: "✌️", operatorName: "Test", contactEmail: "" });
+const info = (slug: string) => ({ name: "Two", slug, emoji: "✌️", operatorName: "Test", contactEmail: "" });
 function bot(path: string, onTip: (b: ReturnType<typeof createBot>, tip: Tip) => void | Promise<void>, extra: Partial<BotOptions> = {}) {
   const lines: any[] = [];
   let b!: ReturnType<typeof createBot>;
@@ -69,7 +69,7 @@ test("a handler that writes through its own connection can't count a tip more th
   mine.run("CREATE TABLE total (n integer)");
   const { b, lines } = bot(path, (_b, tip) => void mine.run("INSERT INTO total VALUES (?)", [tip.amount]), { clock: { now: () => now } });
   b.handleEvent(tipEvent("own-1", 500));
-  for (const wait of TIP_RETRY_MS) {
+  for (const wait of DEFAULT_TUNING.tipRetryMs) {
     now += wait;
     b.retryPending();
   }

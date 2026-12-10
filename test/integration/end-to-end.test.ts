@@ -5,7 +5,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createBot, defineCommands, type Bot } from "../../src";
+import { createBot, defineCommands, wordCommands, type Bot } from "../../src";
 import { fakeJoystick } from "./fake-joystick";
 
 const joystick = fakeJoystick();
@@ -41,10 +41,11 @@ beforeAll(() => {
   me = `http://127.0.0.1:${port}`;
   bot = createBot(
     {
-      info: { name: "Ping", slug: "ping", command: "ping", emoji: "🏓", operatorName: "Test", contactEmail: "" },
+      info: { name: "Ping", slug: "ping", emoji: "🏓", operatorName: "Test", contactEmail: "" },
       scopes: ["chat:read", "chat:write", "chat:whisper:write", "stream:read"],
-      commands: defineCommands({ status: { what: "Pong", reply: "chat" } }, { overlay: false }),
-      handlers: { status: (ctx) => ctx.reply("pong") },
+      commands: wordCommands("ping", { "": { what: "Pong", reply: "chat" }, control: { what: "Control link", who: "streamer", reply: "whisper" } }, { bareId: "status" }),
+      handlers: { status: (ctx) => ctx.reply("pong"), control: (ctx) => ctx.sendControlLink() },
+      control: { web: true },
       onTip: (ctx, t) => {
         seen.tips.push(`${t.channelId}:${t.username}:${t.amount}`);
         ctx.say(`thanks for ${t.amount}`);

@@ -1,7 +1,7 @@
 // The connection to Joystick's gateway (the ActionCable protocol over a WebSocket): subscribe, receive events, send
 // actions, reconnect when it drops, and keep the install's token fresh. Pacing what is sent is the caller's job.
 import { createLogger, type Logger } from "../telemetry/log";
-import { REFRESH_EARLY_MS, TokenError, tokenScope, type OAuth, type Tokens } from "./oauth";
+import { TokenError, tokenScope, type OAuth, type Tokens } from "./oauth";
 
 // ActionCable matches subscriptions by this exact string, so sends must reuse it.
 const IDENTIFIER = JSON.stringify({ channel: "GatewayChannel", event_version: "v2" });
@@ -10,6 +10,39 @@ const IDENTIFIER = JSON.stringify({ channel: "GatewayChannel", event_version: "v
  * (a router reboot or NAT timeout leaves it half-open, and nothing would ever notice).
  */
 export const STALE_MS = 30_000;
+
+/** The gateway's timings. `createBot` passes the bot's tuning; these are the defaults. */
+export type GatewayTimes = {
+  /** No message for this long means the connection is dead. */
+  staleMs: number;
+  /** How often the connection checks whether it has gone stale and saves tokens that couldn't be saved. */
+  watchdogMs: number;
+  /** How often the tokens are checked for being due a refresh. */
+  freshCheckMs: number;
+  /** Tokens are refreshed this long before they expire. */
+  refreshEarlyMs: number;
+  /** After a failed refresh the next waits this long, doubling with every failure in a row... */
+  refreshRetryMs: number;
+  /** ...up to this. */
+  refreshRetryMaxMs: number;
+  /** While a refresh token stands refused, how often Joystick is asked whether the access token still works. */
+  accessCheckMs: number;
+  /** Reconnect waits start here, doubling... */
+  reconnectBaseMs: number;
+  /** ...up to this. */
+  reconnectMaxMs: number;
+};
+export const DEFAULT_GATEWAY_TIMES: Readonly<GatewayTimes> = Object.freeze({
+  staleMs: STALE_MS,
+  watchdogMs: 5_000,
+  freshCheckMs: 3_600_000,
+  refreshEarlyMs: 24 * 3_600_000,
+  refreshRetryMs: 15_000,
+  refreshRetryMaxMs: 5 * 60_000,
+  accessCheckMs: 30_000,
+  reconnectBaseMs: 1000,
+  reconnectMaxMs: 30_000,
+});
 
 /** The install a connection acts for. `id` only names it in logs and in `saveTokens`. */
 export type GatewayInstall = Tokens & { id: number; channelId: string | null };
@@ -48,13 +81,15 @@ export type GatewayOptions = {
    * known to be revoked). The connection keeps retrying unless the owner calls `closeSocket`.
    */
   onUnauthorized?: () => void;
+  /** Timings; any left out are the defaults. */
+  times?: Partial<GatewayTimes>;
+  /** Joystick's gateway address (the bot's config). */
+  url?: string;
 };
 
-/** How long after a failed refresh the next one waits: this long, doubling with every failure in a row, up to the limit. */
-export const REFRESH_RETRY_MS = 15_000;
-export const REFRESH_RETRY_MAX_MS = 5 * 60_000;
-/** While a refresh token stands refused, how often Joystick is asked whether the access token still works. */
-const ACCESS_CHECK_EVERY_MS = 30_000;
+/** Kept for callers that read the defaults by name. */
+export const REFRESH_RETRY_MS = DEFAULT_GATEWAY_TIMES.refreshRetryMs;
+export const REFRESH_RETRY_MAX_MS = DEFAULT_GATEWAY_TIMES.refreshRetryMaxMs;
 /** Not an answer from Joystick: this side is holding back (a refresh failed a moment ago, or isn't safe to make yet). */
 export class RefreshHeld extends Error {}
 
@@ -110,11 +145,13 @@ export class Gateway {
     }
   }
 
+  private readonly t: GatewayTimes;
   constructor(private o: GatewayOptions) {
     this.install = o.install;
     this.wantSocket = o.socket !== false;
     this.stored = o.install.refreshToken;
     this.log = (o.log ?? createLogger(o.tag)).child({ install: o.install.id });
+    this.t = { ...DEFAULT_GATEWAY_TIMES, ...o.times };
   }
 
   /** Subscribed to Joystick's gateway right now (for the heartbeat log line). */
@@ -154,7 +191,7 @@ export class Gateway {
         void this.ensureFresh()
           .catch((e) => this.refreshFailed(e))
           .catch(unexpected),
-      60 * 60 * 1000,
+      this.t.freshCheckMs,
     );
     this.watchdog = setInterval(() => {
       try {
@@ -163,7 +200,7 @@ export class Gateway {
       } catch (e) {
         unexpected(e);
       }
-    }, 5_000);
+    }, this.t.watchdogMs);
     void this.ensureFresh()
       .then(() => this.connect())
       .catch(async (e) => {
@@ -241,7 +278,7 @@ export class Gateway {
       // Joystick may have completed the refresh without the answer arriving (a timeout, a dropped connection, a 5xx).
       // The token just presented may then be spent, so it must not simply be presented again.
       if (!(e instanceof TokenError) || e.status >= 500) this.refreshUncertain = true;
-      const wait = Math.min(REFRESH_RETRY_MAX_MS, REFRESH_RETRY_MS * 2 ** this.refreshFailures++);
+      const wait = Math.min(this.t.refreshRetryMaxMs, this.t.refreshRetryMs * 2 ** this.refreshFailures++);
       this.refreshRetryAt = Date.now() + wait;
       this.tell("onRefresh", () => this.o.onRefresh?.("failed"));
       this.log.error("gateway.token_refresh_failed", "token refresh failed", { retry_in_s: Math.round(wait / 1000) }, e);
@@ -249,7 +286,7 @@ export class Gateway {
     }
     const first = !this.refreshRejected;
     this.refreshRejected = true;
-    if (!first && !refusedByGateway && Date.now() - this.accessAskedAt < ACCESS_CHECK_EVERY_MS) {
+    if (!first && !refusedByGateway && Date.now() - this.accessAskedAt < this.t.accessCheckMs) {
       // Joystick was asked a moment ago whether the access token works. It isn't asked again on every failed REST
       // call, whatever it said or failed to say. (A socket closed as unauthorized always asks: those come one
       // reconnect apart.)
@@ -333,7 +370,7 @@ export class Gateway {
 
   /** Refreshes the token when due. Concurrent callers share one refresh, so a refresh token is never used twice. */
   private ensureFresh(force = false): Promise<void> {
-    if (!force && this.install.expiresAt - Date.now() > REFRESH_EARLY_MS) return Promise.resolve();
+    if (!force && this.install.expiresAt - Date.now() > this.t.refreshEarlyMs) return Promise.resolve();
     if (this.refreshing) return this.refreshing;
     // A stopped connection starts no refresh: nothing would be left to store its answer (the database may be closed).
     // A token that is merely due is still handed out as it is.
@@ -376,7 +413,7 @@ export class Gateway {
         }
         if (accessTokenWorks) {
           this.accessAskedAt = Date.now();
-          this.refreshRetryAt = Date.now() + REFRESH_RETRY_MAX_MS;
+          this.refreshRetryAt = Date.now() + this.t.refreshRetryMaxMs;
           if (!this.heldSaid)
             this.log.warn("gateway.refresh_held", "an earlier token refresh got no answer and Joystick doesn't confirm the refresh token is unused: it is not presented again while the access token still works", {
               access_token_expires_in_s: Math.round((this.install.expiresAt - Date.now()) / 1000),
@@ -422,7 +459,7 @@ export class Gateway {
         previous.close();
       } catch {}
     }
-    const ws = new WebSocket(`wss://api.joystick.tv/cable?token=${encodeURIComponent(this.install.accessToken)}`, [
+    const ws = new WebSocket(`${this.o.url ?? "wss://api.joystick.tv/cable"}?token=${encodeURIComponent(this.install.accessToken)}`, [
       "actioncable-v1-json",
     ]);
     this.ws = ws;
@@ -487,7 +524,7 @@ export class Gateway {
         // Whatever went wrong deciding what to do about the close, the gateway must not be left with no socket and no
         // reconnect waiting.
         this.log.error("gateway.unexpected", "handling a closed socket failed; reconnecting", {}, err);
-        this.scheduleReconnect(Math.min(30_000, 1000 * 2 ** this.retries++));
+        this.scheduleReconnect(Math.min(this.t.reconnectMaxMs, this.t.reconnectBaseMs * 2 ** this.retries++));
       });
     };
 
@@ -508,7 +545,7 @@ export class Gateway {
       }
       if (this.stopped || !this.wantSocket) return;
     }
-    const delay = code === 4000 ? 0 : Math.min(30_000, 1000 * 2 ** this.retries++);
+    const delay = code === 4000 ? 0 : Math.min(this.t.reconnectMaxMs, this.t.reconnectBaseMs * 2 ** this.retries++);
     // 4000 is this client's own close after a token refresh; anything else is an unplanned disconnect.
     const fields = { code, reason: reason || undefined, connected_s: connectedFor, reconnect_ms: delay, retries: this.retries };
     if (code === 4000) this.log.info("gateway.disconnected", `socket closed (${code}); reconnecting in ${delay}ms`, fields);
@@ -528,7 +565,7 @@ export class Gateway {
    */
   checkStale() {
     const ws = this.ws;
-    if (this.stopped || !ws || Date.now() - this.lastHeard < STALE_MS) return;
+    if (this.stopped || !ws || Date.now() - this.lastHeard < this.t.staleMs) return;
     this.log.warn("gateway.stale", `nothing from Joystick for ${Math.round((Date.now() - this.lastHeard) / 1000)}s; reconnecting`, {
       subscribed: this.subscribed,
     });
