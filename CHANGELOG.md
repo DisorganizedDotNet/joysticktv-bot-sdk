@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.2.0
+
+Breaking. The SDK is the interface to Joystick; what a bot's commands are, and how its streamer reaches it, are the
+bot's.
+
+- **Commands are the bot's own.** Each has a `trigger` (any words starting with a command character: `!points`,
+  `!points board`, `?q`; the longest match wins) and an explicit `reply` (`"chat"` or `"whisper"`). There are no built-in
+  commands: `ctx.help()`, `ctx.sendOverlayLink()` and `ctx.sendControlLink()` are helpers a bot offers under its own
+  commands. `onUnmatched` names a command for messages that start with a command word but match nothing; without it
+  they're ignored, and words after a command that takes none are chat. `whilePaused` lets a command run while paused.
+  `wordCommands(word, verbs)` keeps the `!word verb` layout. `info.command` is gone. Handler and metric names are the
+  command ids (`command:<id>`).
+- **Control is optional and modular** (`control` on the definition). One core of actions (`view`, `settings.set`,
+  `pause`, `resume`, `block`, `unblock`, `access.replace`, and the bot's own via `action()`), reached over the web
+  (`control.web`: `GET /api/control`, `POST /api/control/actions/<id>`, secret in a header; path, header and page
+  settable), in chat (`control.chat`: `<trigger> <action> [args]`), or in process (`rt.control.run`, for a Discord bot
+  in the same program). `createControlClient` (`/control-client`) is a typed client for pages and programs. Without
+  `control` there are no control routes, no control link and no `modsGetControlLink` setting. The old
+  `/api/control/:secret/...` routes, `controlRoutes`, `rt.controlUrl` and `rt.controlChannel` are gone; the installed
+  redirect carries `k=` only with web control on.
+- **Nothing fixed in code.** `tuning` (any of `DEFAULT_TUNING`: timings, limits, retries, memory bounds) and
+  `messages` (any of `DEFAULT_MESSAGES`: every text the SDK says or labels) per bot. Joystick's addresses and the
+  bot's install, callback, installed and health paths come from config (`JOYSTICK_API_URL`, `JOYSTICK_AUTHORIZE_URL`,
+  `JOYSTICK_GATEWAY_URL`, `INSTALL_PATH`, `CALLBACK_PATH`, `INSTALLED_PAGE`, `HEALTH_PATH`). `pathGroups` names the
+  bot's own paths for metrics. `SAME_STREAM_MS` and `STATUS_LAG_MS` are no longer exported (`sameStreamMs`,
+  `statusLagMs`).
+- `commandDocs(spec, extra)` takes the spec only; rows' `who` and `reply` are the raw values.
+
 ## 0.1.5
 
 Nothing kept for old setups:

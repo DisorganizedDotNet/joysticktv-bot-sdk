@@ -1,9 +1,9 @@
 /**
- * The chat command grammar every bot shares: `!<word> <verb> [args]`, one word per bot.
+ * Chat commands. A bot decides what its commands are: their triggers (`!redeem`, `!points board`, `!lb`), who may use
+ * them, their arguments and where they answer. The SDK spots them in chat, parses the arguments, checks roles,
+ * cooldowns and rate limits, and delivers the reply. Nothing is required and nothing is added behind the bot's back.
  *
- * A bot declares its verbs here as plain data (no server imports), so its web pages can render the commands table
- * from the same definitions the bot runs. The SDK adds `help`, `overlay` and `control` to every bot, routes each verb,
- * parses its arguments, checks who may use it, applies cooldowns, and sends the reply to chat or by whisper.
+ * Plain data (no server imports), so a bot's web pages can render its commands table from the same definitions.
  */
 import { usernameShaped, ViewerInput } from "./safety/safe-text";
 
@@ -21,7 +21,7 @@ const make =
   <K extends ArgKind>(kind: K) =>
   <const N extends string>(name: N, label?: string): Arg<N, K, false> => ({ name, kind, optional: false, ...(label ? { label } : {}) });
 
-/** An item number as the bot prints it: `3` or `#3`. */
+/** An item number: `3` or `#3`. */
 export const number = make("number");
 /** A whole number of tokens or points: `500` or `1,000`. */
 export const amount = make("amount");
@@ -38,63 +38,97 @@ export const text = make("text");
 /** Makes an argument optional: it's used only when the next word fits it. */
 export const optional = <N extends string, K extends ArgKind>(a: Arg<N, K, false>): Arg<N, K, true> => ({ ...a, optional: true });
 
-export type Who = "everyone" | "mods" | "streamer";
+export type Who = "everyone" | "subscribers" | "mods" | "streamer";
 export type ReplyMode = "chat" | "whisper";
 
-export type VerbSpec = {
+export type CommandDef = {
+  /**
+   * What starts it: one or more words, the first beginning with the command character (e.g. `!redeem` or
+   * `!points board`). Matched case-insensitively against the start of a message; when several match, the longest wins,
+   * so `!points` and `!points board` can both exist.
+   */
+  trigger: string;
   /** One line for the commands table and the help reply. */
   what: string;
   args?: readonly Arg[];
-  /** Default everyone. Mods includes the streamer. */
+  /** Default everyone. Mods includes the streamer; subscribers includes mods. */
   who?: Who;
-  /** Where `ctx.reply` goes. Standard verbs have a default (see `defaultReply`); other verbs must say. */
-  reply?: ReplyMode;
-  /** Seconds a viewer waits between uses (the streamer can tune it on the control page). Mods are exempt. */
+  /** Where `ctx.reply` goes. A whispered reply falls back to chat if the whisper can't be sent. */
+  reply: ReplyMode;
+  /**
+   * Runs, and its replies go out, even while the streamer has paused the bot. For commands that help the streamer
+   * get the bot back (a control link, help); off by default.
+   */
+  whilePaused?: boolean;
+  /** Seconds a viewer waits between uses (the streamer can tune it when control is on). Mods are exempt. */
   cooldown?: number;
-  /** Seconds between uses for the whole channel, everyone included. Only for verbs that reply in chat. */
+  /** Seconds between uses for the whole channel, everyone included. Only for commands that reply in chat. */
   channelCooldown?: number;
   /** False: doesn't count toward the channel's commands-per-minute cap (e.g. bids, so a bidding war isn't cut off). */
   channelLimit?: boolean;
 };
 
-/** `status` is the bare `!<word>`: what's happening in the channel right now. */
-export type Verbs = { status: VerbSpec } & Record<string, VerbSpec>;
+/** A bot's commands, by id. The id names the handler, the cooldown setting and the metrics; the trigger is what's typed. */
+export type Commands = Record<string, CommandDef>;
 
-export type CommandSpec<V extends Verbs = Verbs> = {
-  verbs: V;
-  /** Whether the bot has an OBS overlay (adds `!<word> overlay`). */
-  overlay: boolean;
+export type CommandSpec<C extends Commands = Commands> = {
+  commands: C;
+  /**
+   * A command to run instead when a message starts with one of the bot's command words but matches nothing (a typo, or
+   * a known trigger with arguments that don't fit when the bot would rather show help). Optional: without it, a
+   * trigger whose arguments don't fit answers with its usage line, and anything else is ignored.
+   */
+  onUnmatched?: keyof C & string;
 };
 
-/** Verbs the SDK provides on every bot. A bot can't define these. */
-export const BUILTIN_VERBS = ["help", "overlay", "control"] as const;
+const TRIGGER_WORD = /^\S+$/;
 
-/**
- * Whisper anything only the person asking needs; post in chat anything that changes what everyone sees.
- * Leaderboards go to chat (they're for showing off).
- */
-const STANDARD_REPLY: Record<string, ReplyMode> = { status: "whisper", stats: "whisper", list: "whisper", show: "whisper", board: "chat" };
+/** A trigger's words, lower case. */
+export const triggerWords = (trigger: string) => trigger.trim().toLowerCase().split(/\s+/);
 
-export function defaultReply(verb: string, spec: VerbSpec): ReplyMode | undefined {
-  return spec.reply ?? STANDARD_REPLY[verb] ?? (spec.who && spec.who !== "everyone" ? "chat" : undefined);
-}
-
-/** Declares a bot's verbs. Throws on a definition the grammar doesn't allow, so a mistake fails at startup and in tests. */
-export function defineCommands<const V extends Verbs>(verbs: V, opts: { overlay: boolean }): CommandSpec<V> {
-  for (const [verb, spec] of Object.entries(verbs)) {
-    if (!/^[a-z]+$/.test(verb)) throw new Error(`verb "${verb}": lowercase letters only`);
-    if ((BUILTIN_VERBS as readonly string[]).includes(verb)) throw new Error(`verb "${verb}" is built in`);
-    if (!defaultReply(verb, spec)) throw new Error(`verb "${verb}": say whether it replies in chat or by whisper`);
+/** Declares a bot's commands. Throws on a definition that can't work, so a mistake fails at startup and in tests. */
+export function defineCommands<const C extends Commands>(commands: C, opts: { onUnmatched?: keyof C & string } = {}): CommandSpec<C> {
+  const seen = new Map<string, string>();
+  for (const [id, c] of Object.entries(commands)) {
+    if (!/^[A-Za-z][\w-]*$/.test(id)) throw new Error(`command "${id}": ids are a letter, then letters, digits, _ or -`);
+    const words = triggerWords(c.trigger ?? "");
+    if (!c.trigger || !words.every((w) => TRIGGER_WORD.test(w))) throw new Error(`command "${id}": needs a trigger, e.g. "!${id}"`);
+    if (/^[\p{L}\p{N}]/u.test(words[0]!)) throw new Error(`command "${id}": a trigger starts with a command character, e.g. "!${words[0]}"`);
+    const key = words.join(" ");
+    if (seen.has(key)) throw new Error(`commands "${seen.get(key)}" and "${id}" have the same trigger "${key}"`);
+    seen.set(key, id);
+    if (c.reply !== "chat" && c.reply !== "whisper") throw new Error(`command "${id}": say whether it replies in "chat" or by "whisper"`);
     // A channel cooldown shares one public answer with everyone; a whispered answer reaches only the asker, so other
     // viewers asking in that window would get nothing at all.
-    if (spec.channelCooldown && defaultReply(verb, spec) === "whisper") throw new Error(`verb "${verb}": a whispered reply can't have a channel cooldown`);
-    const args = spec.args ?? [];
+    if (c.channelCooldown && c.reply === "whisper") throw new Error(`command "${id}": a whispered reply can't have a channel cooldown`);
+    const args = c.args ?? [];
     args.forEach((a, i) => {
-      if (a.kind === "text" && i !== args.length - 1) throw new Error(`verb "${verb}": a text argument must come last`);
+      if (a.kind === "text" && i !== args.length - 1) throw new Error(`command "${id}": a text argument must come last`);
     });
-    if (verb === "status" && args.length) throw new Error(`the bare command takes no arguments`);
   }
-  return { verbs, overlay: opts.overlay };
+  if (opts.onUnmatched !== undefined && !Object.hasOwn(commands, opts.onUnmatched)) throw new Error(`onUnmatched: there's no command "${opts.onUnmatched}"`);
+  return { commands, ...(opts.onUnmatched !== undefined ? { onUnmatched: opts.onUnmatched } : {}) };
+}
+
+/** A command in the `!word verb` style: everything about it but the trigger. `""` as the verb is the bare `!word`. */
+export type VerbDef = Omit<CommandDef, "trigger">;
+
+/**
+ * One way to lay out commands, not the only one: every command is `!<word> <verb>`, and the verb `""` is the bare
+ * `!<word>`. Returns the same spec `defineCommands` does, with ids being the verbs (the bare one's id is `bare`
+ * unless `bareId` says otherwise).
+ *
+ *   wordCommands("points", { "": { what: "Your balance", reply: "whisper" }, board: { what: "Top 5", reply: "chat" } })
+ */
+export function wordCommands<const V extends Record<string, VerbDef>, const B extends string = "bare">(
+  word: string,
+  verbs: V,
+  opts: { prefix?: string; bareId?: B; onUnmatched?: string } = {},
+): CommandSpec<{ [K in keyof V as K extends "" ? B : K & string]: V[K] & { trigger: string } }> {
+  const bang = `${opts.prefix ?? "!"}${word.toLowerCase()}`;
+  const out: Commands = {};
+  for (const [verb, v] of Object.entries(verbs)) out[verb === "" ? (opts.bareId ?? "bare") : verb] = { ...v, trigger: verb === "" ? bang : `${bang} ${verb}` };
+  return defineCommands(out, opts.onUnmatched ? { onUnmatched: opts.onUnmatched } : {}) as any;
 }
 
 // ---------- argument values ----------
@@ -102,8 +136,8 @@ export function defineCommands<const V extends Verbs>(verbs: V, opts: { overlay:
 type ValueOf<K extends ArgKind> = K extends "number" | "amount" | "length" | "percent" ? number : K extends "user" ? string : ViewerInput;
 type Simplify<T> = { [K in keyof T]: T[K] } & {};
 
-export type ArgsOf<V extends VerbSpec> = V["args"] extends readonly Arg[]
-  ? Simplify<{ [A in V["args"][number] as A["name"]]: A["optional"] extends true ? ValueOf<A["kind"]> | undefined : ValueOf<A["kind"]> }>
+export type ArgsOf<C extends { args?: readonly Arg[] }> = C["args"] extends readonly Arg[]
+  ? Simplify<{ [A in C["args"][number] as A["name"]]: A["optional"] extends true ? ValueOf<A["kind"]> | undefined : ValueOf<A["kind"]> }>
   : {};
 
 const LENGTH = /^(\d{1,4})(m|min|mins|minute|minutes|h|hr|hrs|hour|hours)$/i;
@@ -135,8 +169,8 @@ function parseOne(kind: ArgKind, token: string): unknown {
   }
 }
 
-/** Matches the words after the verb to its arguments. Null when they don't fit (the usage line is then whispered). */
-export function parseArgs(spec: VerbSpec, tokens: string[]): Record<string, unknown> | null {
+/** Matches the words after the trigger to the arguments. Null when they don't fit. */
+export function parseArgs(spec: { args?: readonly Arg[] }, tokens: string[]): Record<string, unknown> | null {
   const out: Record<string, unknown> = {};
   let i = 0;
   for (const a of spec.args ?? []) {
@@ -160,43 +194,45 @@ export function parseArgs(spec: VerbSpec, tokens: string[]): Record<string, unkn
   return i === tokens.length ? out : null;
 }
 
+/**
+ * Finds the command a message starts with: the longest trigger whose words begin the message. Returns its id and the
+ * words after it, or null.
+ */
+export function matchCommand(spec: CommandSpec, message: string): { id: string; tokens: string[] } | null {
+  const words = message.trim().split(/\s+/);
+  const lower = words.map((w) => w.toLowerCase());
+  let best: { id: string; length: number } | null = null;
+  for (const [id, c] of Object.entries(spec.commands)) {
+    const t = triggerWords(c.trigger);
+    if (t.length > lower.length || (best && t.length <= best.length)) continue;
+    if (t.every((w, i) => lower[i] === w)) best = { id, length: t.length };
+  }
+  return best ? { id: best.id, tokens: words.slice(best.length) } : null;
+}
+
+/** Whether a message starts with the first word of any of the bot's triggers (for `onUnmatched`). */
+export const startsWithCommandWord = (spec: CommandSpec, message: string) => {
+  const first = message.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+  return Object.values(spec.commands).some((c) => triggerWords(c.trigger)[0] === first);
+};
+
 // ---------- usage lines and the commands table ----------
 
 /**
- * `!song add <position> <title>`. In chat, placeholders are plain words (`!song add position title`): Joystick drops anything
- * that looks like an HTML tag. Optional arguments are in [brackets] either way.
+ * `!song add <position> <title>`. In chat, placeholders are plain words (`!song add position title`): Joystick drops
+ * anything that looks like an HTML tag. Optional arguments are in [brackets] either way.
  */
-export function usage(word: string, verb: string, spec: VerbSpec, style: "chat" | "docs" = "docs"): string {
-  const args = (spec.args ?? []).map((a) => {
+export function usage(c: Pick<CommandDef, "trigger" | "args">, style: "chat" | "docs" = "docs"): string {
+  const args = (c.args ?? []).map((a) => {
     const label = a.label ?? a.name;
     return a.optional ? `[${label}]` : style === "chat" ? label : `<${label}>`;
   });
-  return [`!${word}`, verb === "status" ? "" : verb, ...args].filter(Boolean).join(" ");
+  return [c.trigger.trim(), ...args].join(" ");
 }
 
-export type CommandRow = { usage: string; who: "Everyone" | "Streamer & mods" | "Streamer"; reply: "Chat" | "Whisper"; what: string };
+export type CommandRow = { usage: string; who: Who; reply: ReplyMode; what: string };
 
-const whoLabel = (who: Who | undefined): CommandRow["who"] => (who === "streamer" ? "Streamer" : who === "mods" ? "Streamer & mods" : "Everyone");
-const replyLabel = (r: ReplyMode | undefined): CommandRow["reply"] => (r === "chat" ? "Chat" : "Whisper");
-
-/** The built-in verbs, as table rows. */
-export function builtinRows(word: string, spec: CommandSpec): { help: CommandRow; rest: CommandRow[] } {
-  return {
-    help: { usage: `!${word} help`, who: "Everyone", reply: "Whisper", what: "Lists the commands" },
-    rest: [
-      ...(spec.overlay ? [{ usage: `!${word} overlay`, who: "Streamer & mods", reply: "Whisper", what: "The OBS overlay link" } as const] : []),
-      { usage: `!${word} control`, who: "Streamer & mods", reply: "Whisper", what: "Whispers your private control page link. Mods get it only if you turn on \"Mods can get this control link\"; turning that off doesn't take back a link a mod already has, so use \"Reset control link\" on the control page for that" },
-    ],
-  };
-}
-
-/**
- * The commands table for a bot's web pages: bare command, help, the bot's verbs in order, overlay, control,
- * then `extra` rows (e.g. Joystick's own `!tip` when the bot reads it).
- */
-export function commandDocs(word: string, spec: CommandSpec, extra: CommandRow[] = []): CommandRow[] {
-  const { status, ...rest } = spec.verbs;
-  const row = (verb: string, v: VerbSpec): CommandRow => ({ usage: usage(word, verb, v), who: whoLabel(v.who), reply: replyLabel(defaultReply(verb, v)), what: v.what });
-  const builtins = builtinRows(word, spec);
-  return [row("status", status), builtins.help, ...Object.entries(rest).map(([verb, v]) => row(verb, v)), ...builtins.rest, ...extra];
+/** The commands table for a bot's web pages, in the order declared, then `extra` rows (e.g. Joystick's own `!tip`). */
+export function commandDocs<C extends Commands>(spec: CommandSpec<C>, extra: CommandRow[] = []): CommandRow[] {
+  return [...Object.values(spec.commands as Commands).map((c) => ({ usage: usage(c), who: c.who ?? "everyone", reply: c.reply, what: c.what })), ...extra];
 }

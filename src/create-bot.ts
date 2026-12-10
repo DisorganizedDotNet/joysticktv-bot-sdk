@@ -1,18 +1,19 @@
 // createBot: puts the pieces together. The Joystick connections (runtime/installs), live status (runtime/live), the
 // event pipeline (runtime/pipeline), storage and the web server (web/server), and the timers that keep them going.
-import { NotFoundError } from "elysia";
 import { statSync } from "node:fs";
 import { liveChange, parseStreamEvent, parseUninstall } from "./joystick/events";
 import { createJoystickApi } from "./joystick/http";
 import { createOAuth, tokenChannel, type Fetch } from "./joystick/oauth";
 import { joystickClient } from "./joystick/rest";
-import type { VerbSpec, Verbs } from "./runtime/commands";
+import type { Commands } from "./runtime/commands";
+import { createControl, type ControlCore } from "./runtime/control";
+import { resolveMessages, type Messages } from "./runtime/messages";
+import { resolveTuning, type Tuning } from "./runtime/tuning";
 import { loadConfig, type BotConfig } from "./runtime/config";
 import { createInstalls } from "./runtime/installs";
 import { createLive } from "./runtime/live";
 import { createStreams } from "./runtime/streams";
-import { MAX_WAIT_MS } from "./runtime/outbox";
-import { createPipeline, HELP_COOLDOWN } from "./runtime/pipeline";
+import { createPipeline, WHISPER_SCOPE } from "./runtime/pipeline";
 import { systemClock, type Clock } from "./runtime/safety/limits";
 import { chatSafe } from "./runtime/safety/safe-text";
 import { builtInSettings, hexColor, resolveSettings, type SettingsSchema, type SettingsValues } from "./runtime/settings";
@@ -24,6 +25,7 @@ import { createFlags } from "./telemetry/flags";
 import { createLogger, type Logger, type LogSink } from "./telemetry/log";
 import { createMetrics } from "./telemetry/metrics";
 import { withSpan } from "./telemetry/tracing";
+import { DEFAULT_WEB_CONTROL, type WebControlOptions } from "./web/control";
 import { createServer } from "./web/server";
 
 /** Identifies this build for clients: the GIT_COMMIT it was built from when that's set, else a random id per start. */
@@ -40,43 +42,21 @@ export type BotOptions = {
   logSink?: LogSink;
 };
 
-/** How often a running bot writes its `bot.heartbeat` line (gateway state and event counts). */
-export const HEARTBEAT_MS = 60_000;
-/**
- * How long a stopping bot waits for a token refresh Joystick hasn't answered yet. With the 3 seconds for handlers and
- * queued chat and the 5 for `onShutdown`, a bot can take up to about 16 seconds to stop in the worst case: give it that
- * (a container's stop grace period, a service's stop timeout) so it isn't killed first.
- */
-export const REFRESH_WAIT_MS = 8000;
-/** How long `onShutdown` may take before the process exits anyway. */
-export const SHUTDOWN_HOOK_MS = 5000;
-/** How often a running bot asks Joystick whether each channel is live (start and end events update it at once). */
-export const LIVE_CHECK_MS = 60_000;
-
-/** Per-verb viewer cooldown settings, so the streamer can tune them on the control page. Mod-only verbs have none. */
-function cooldownSettings(def: BotDefinition<any, any>): SettingsSchema {
+/** A cooldown setting for each command anyone (or any subscriber) can use, so the streamer can tune it. */
+function cooldownSettings(def: BotDefinition<any, any>, m: Messages, t: Tuning): SettingsSchema {
   const out: SettingsSchema = {};
-  const bang = `!${def.info.command.toLowerCase()}`;
-  const verbs: [string, VerbSpec][] = [["help", { what: "Lists the commands", cooldown: HELP_COOLDOWN }], ...Object.entries(def.commands.verbs as Record<string, VerbSpec>)];
-  for (const [verb, v] of verbs) {
-    if (v.who && v.who !== "everyone") continue;
-    out[`cooldown:${verb}`] = {
-      type: "number",
-      label: `${verb === "status" ? bang : `${bang} ${verb}`} cooldown (seconds per viewer)`,
-      help: v.what,
-      default: v.cooldown ?? 0,
-      min: 0,
-      max: 600,
-    };
+  for (const [id, c] of Object.entries(def.commands.commands as Commands)) {
+    if (c.who === "mods" || c.who === "streamer") continue;
+    out[`cooldown:${id}`] = { type: "number", label: m.settings.cooldownLabel({ trigger: c.trigger.trim() }), help: c.what, default: c.cooldown ?? 0, min: 0, max: t.cooldownMaxSeconds };
   }
   return out;
 }
 
-/** Every verb needs a handler, and an overlay needs its link: caught at startup, not when a viewer types it. */
+/** Every command needs a handler and every handler a command: caught at startup, not when a viewer types it. */
 function checkCommands(def: BotDefinition<any, any>) {
-  for (const verb of Object.keys(def.commands.verbs)) if (typeof (def.handlers as any)[verb] !== "function") throw new Error(`${def.info.slug}: no handler for verb "${verb}"`);
-  for (const verb of Object.keys(def.handlers)) if (!(verb in def.commands.verbs)) throw new Error(`${def.info.slug}: handler for undeclared verb "${verb}"`);
-  if (def.commands.overlay !== !!def.overlayUrl) throw new Error(`${def.info.slug}: commands.overlay and overlayUrl must agree`);
+  const ids = Object.keys(def.commands.commands);
+  for (const id of ids) if (typeof (def.handlers as any)[id] !== "function") throw new Error(`${def.info.slug}: no handler for command "${id}"`);
+  for (const id of Object.keys(def.handlers)) if (!ids.includes(id)) throw new Error(`${def.info.slug}: handler for undeclared command "${id}"`);
   if (!!def.overlayUrl !== !!def.overlaySize) throw new Error(`${def.info.slug}: overlayUrl needs overlaySize (and only then)`);
 }
 
@@ -96,9 +76,12 @@ function isLocalUrl(url: string): boolean {
   }
 }
 
-export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs>(def: BotDefinition<S, V>, opts: BotOptions = {}) {
+export function createBot<S extends SettingsSchema = {}, C extends Commands = Commands>(def: BotDefinition<S, C>, opts: BotOptions = {}) {
   checkCommands(def);
   checkSettings(def);
+  const tuning = resolveTuning(def.tuning);
+  const messages = resolveMessages(def.messages);
+  const web: WebControlOptions | null = def.control?.web ? { ...DEFAULT_WEB_CONTROL, ...(def.control.web === true ? {} : def.control.web) } : null;
   const config = { ...loadConfig({ dbPath: `${def.info.slug}.sqlite` }), ...opts.config };
   // The test routes let anyone who can reach the bot send it chat and tips as anybody, the streamer included. On a
   // public address that hands out every channel's control link, so they are refused there.
@@ -108,12 +91,12 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
   if (config.enableTestRoutes && config.host && !["127.0.0.1", "::1", "[::1]", "localhost"].includes(config.host))
     throw new Error(`${def.info.slug}: ENABLE_TEST_ROUTES is on but HOST (${config.host}) is not this machine only. Use 127.0.0.1, or turn the test routes off.`);
   const clock = opts.clock ?? systemClock;
-  const log: Logger = createLogger(def.info.slug, {}, opts.logSink);
+  const log: Logger = createLogger(def.info.slug, {}, opts.logSink, { maxValue: tuning.logMaxValue, maxFrames: tuning.logMaxFrames });
   const metrics = createMetrics(def.info.slug);
-  const onError = safeErrorHook(def.onError, log);
+  const onError = safeErrorHook(def.onError, log, tuning.errorHookReportMs);
   const db = openDb(config.dbPath, def.schema ?? {}, def.migrationsFolder);
-  const store = createStore(db, clock, tokenChannel);
-  const streams = createStreams(store, () => clock.now());
+  const store = createStore(db, clock, tokenChannel, { seenKeepMs: tuning.seenEventsKeepMs, housekeepingMs: tuning.housekeepingMs });
+  const streams = createStreams(store, () => clock.now(), tuning);
   // A new database is created for the bot's user alone; one that was already there keeps the permissions it has. If
   // those let others read it, say so: it holds every streamer's tokens.
   if (config.dbPath !== ":memory:" && config.dbPath !== "" && !config.dbPath.startsWith("file:")) {
@@ -123,14 +106,15 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     } catch {}
   }
   const fetchImpl: Fetch = opts.fetch ?? ((url, init) => fetch(url, init));
-  const oauth = createOAuth(config, def.scopes, fetchImpl);
+  const oauth = createOAuth(config, def.scopes, fetchImpl, { oauthTimeoutMs: tuning.oauthTimeoutMs, refreshTimeoutMs: tuning.refreshTimeoutMs });
 
   const botSchema = (def.settings ?? {}) as S;
-  const cooldowns = cooldownSettings(def);
-  const fullSchema: SettingsSchema = { ...builtInSettings, ...cooldowns, ...botSchema };
+  const cooldowns = cooldownSettings(def, messages, tuning);
+  const sdkSettings = builtInSettings(messages.settings, tuning, !!web);
+  const fullSchema: SettingsSchema = { ...sdkSettings, ...cooldowns, ...botSchema };
   const groups: Record<string, string> = {};
-  for (const k of Object.keys(builtInSettings)) groups[k] = k === "modsGetControlLink" ? "Control link" : "Spam protection";
-  for (const k of Object.keys(cooldowns)) groups[k] = "Command cooldowns";
+  for (const k of Object.keys(sdkSettings)) groups[k] = k === "modsGetControlLink" ? messages.settings.groupControlLink : messages.settings.groupProtection;
+  for (const k of Object.keys(cooldowns)) groups[k] = messages.settings.groupCooldowns;
 
   /** Tips for the channel that are still held in memory are never handled. Touches no database, so it can't fail. */
   function dropHeldTips(channelId: string) {
@@ -167,6 +151,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     log,
     metrics,
     tag: def.info.slug,
+    tuning,
     onEvent: (ev) => handleEvent(ev),
     onClosed: (channelId) => live.forget(channelId),
     onGone: uninstalled,
@@ -271,12 +256,12 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
       if (kind !== "whisper" && !opts?.evenIfPaused && store.channels.find(channelId)?.paused) return;
       sender(channelId, { kind, text: chatSafe(text), to, ...(opts?.important ? { important: true } : {}) });
     },
-    joystickApi: createJoystickApi({ fetch: fetchImpl, token: installs.token, onCall: (c) => metrics.rest(c.method, c.route, c.status, c.seconds) }),
+    joystickApi: createJoystickApi({ fetch: fetchImpl, token: installs.token, timeoutMs: tuning.restTimeoutMs, baseUrl: config.joystickApiUrl, onCall: (c) => metrics.rest(c.method, c.route, c.status, c.seconds) }),
     joystick: (channelId) => joystickClient(rt.joystickApi, channelId, (data) => installs.action(channelId, data)),
     uninstall: (channelId) => installs.uninstall(channelId),
     async whisper(channelId, username, text) {
       // Through the REST API: Joystick refuses public bot messages that link to a domain it hasn't allowed, but delivers whispers.
-      if (!store.channels.find(channelId)?.scope?.split(/\s+/).includes("chat:whisper:write")) return false;
+      if (!store.channels.find(channelId)?.scope?.split(/\s+/).includes(WHISPER_SCOPE)) return false;
       try {
         const answer = await rt.joystickApi<{ sent?: unknown } | null>(channelId, "POST", "/chat/whispers", { username, text: chatSafe(text) });
         // Joystick can accept the request and still not deliver the whisper. That is not "sent".
@@ -291,13 +276,6 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
         return false;
       }
     },
-    // The secret rides in the fragment, which browsers never send to a server (so it stays out of access logs).
-    controlUrl: (secret) => `${config.publicUrl}/control#k=${encodeURIComponent(secret)}`,
-    controlChannel(secret) {
-      const row = store.channels.bySecret(secret);
-      if (!row) throw new NotFoundError("Unknown control link");
-      return row.channelId;
-    },
     isInstalled: (channelId) => !!store.installs.byChannel(channelId),
     liveNow: (channelId) => live.now(channelId),
     streams: { current: (channelId) => streams.current(channelId) },
@@ -307,9 +285,42 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     },
     log,
     flags: createFlags(def.info.slug),
+    tuning,
+    control: {
+      run: (channelId, actor, action, args) => control.run(channelId, actor, action, args, (e) => onFailure(`control ${action}`, channelId)(e)),
+      actions: () => control.list(),
+      view: (channelId) => control.view(channelId),
+      link: (channelId) => (web && rt.isInstalled(channelId) ? accessLink(store.channels.get(channelId).controlSecret) : null),
+    },
   };
 
-  const pipeline = createPipeline(def, rt, log, metrics, onError, atomically);
+  /** The control link: the page, with the secret in its fragment (browsers never send that to a server). */
+  const accessLink = (secret: string) => `${config.publicUrl}${web!.page}#k=${encodeURIComponent(secret)}`;
+  /** A failure inside a control action: logged and passed to the error hook like a handler's. */
+  const onFailure = (where: string, channelId: string) => (e: unknown) => {
+    log.error("handler.failed", `${where} failed`, { channel: channelId, where }, e);
+    onError(e, { where, channelId });
+  };
+  const control: ControlCore = createControl<S>({
+    bot: { name: def.info.name, emoji: def.info.emoji, slug: def.info.slug },
+    channel: (channelId) => rt.channel(channelId),
+    isInstalled: (channelId) => rt.isInstalled(channelId),
+    store,
+    schema: fullSchema,
+    groups,
+    whisperScope: WHISPER_SCOPE,
+    ...(def.links ? { links: def.links } : {}),
+    ...(web ? { accessLink } : {}),
+    ...(def.control?.actions ? { actions: def.control.actions } : {}),
+    ...(def.control?.who ? { who: def.control.who } : {}),
+    messages: messages.control,
+  });
+
+  const pipeline = createPipeline(def, rt, log, metrics, onError, atomically, {
+    tuning,
+    messages,
+    ...(def.control ? { control: { core: control, ...(def.control.chat ? { chat: def.control.chat } : {}), link: rt.control.link } } : {}),
+  });
   metrics.observe({ installs: () => installs.size, connected: () => installs.connected, queued: () => installs.waiting });
 
   /** Every event, from the gateway or a test: a stream start or end updates the channel's live status first. */
@@ -359,8 +370,8 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     onError,
     store,
     oauth,
-    fullSchema,
-    groups,
+    tuning,
+    control: web ? { core: control, options: web, unknownLink: messages.control.unknownLink, onFailure } : null,
     build: BUILD,
     installCount: () => installs.size,
     onInstalled: (install) => installs.start(install),
@@ -428,16 +439,16 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
         try {
           store.pruneSeen();
           // Tips that were given up on name a viewer: they are kept a month for whoever runs the bot, then removed.
-          store.outgoing.prune(MAX_WAIT_MS); // too stale to say: the text can name viewers, so it isn't kept
-          const old = store.pending.prune(30 * 86_400_000, pipeline.unhandledNote);
-          if (old) log.warn("pending.pruned", "tips that arrived more than 30 days ago and were never handled were removed", { count: old });
+          store.outgoing.prune(tuning.outboxMaxWaitMs); // too stale to say: the text can name viewers, so it isn't kept
+          const old = store.pending.prune(tuning.tipsAbandonedKeepMs, pipeline.unhandledNote);
+          if (old) log.warn("pending.pruned", "tips never handled were removed after being kept", { count: old, kept_days: Math.round(tuning.tipsAbandonedKeepMs / 86_400_000) });
         } catch (e) {
           log.error("housekeeping.failed", "hourly clean-up failed", {}, e);
         }
       };
       housekeeping();
-      prune = setInterval(housekeeping, 3_600_000);
-      ipPrune = setInterval(pruneVisitors, 60_000);
+      prune = setInterval(housekeeping, tuning.housekeepingMs);
+      ipPrune = setInterval(pruneVisitors, tuning.webRateWindowMs);
       // Tips left unfinished (a failed handler, or a restart mid-way) are picked up again when their wait is over.
       retry = setInterval(() => {
         try {
@@ -446,7 +457,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
           log.error("tip.retry_failed", "couldn't look for tips to retry", {}, e);
           onError(e, { where: "retryPending" });
         }
-      }, 1000);
+      }, tuning.retryPassMs);
       // One bad tick (a busy db, a bot bug) is logged, not allowed to crash the process and every channel with it.
       const onTick = def.onTick;
       if (onTick)
@@ -458,9 +469,9 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
             log.error("tick.failed", "tick failed", {}, e);
             onError(e, { where: "onTick" });
           }
-        }, 1000);
-      heartbeatTimer = setInterval(heartbeat, HEARTBEAT_MS);
-      liveTimer = setInterval(checkAllLive, LIVE_CHECK_MS);
+        }, tuning.tickMs);
+      heartbeatTimer = setInterval(heartbeat, tuning.heartbeatMs);
+      liveTimer = setInterval(checkAllLive, tuning.liveCheckMs);
       checkAllLive();
       // Process managers and container runtimes stop a process with SIGTERM and kill it some seconds later. Shutting
       // down at once keeps a restart's gap down to the new process's start-up instead of that wait.
@@ -505,7 +516,7 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
     },
     /** The steps of `shutdown`. Use `shutdown`. */
     async shutDown(signal: string, o: { drainMs?: number; exit?: (code: number) => void } = {}) {
-      const { drainMs = 3000, exit = (code: number) => process.exit(code) } = o;
+      const { drainMs = tuning.shutdownDrainMs, exit = (code: number) => process.exit(code) } = o;
       if (shuttingDown) return;
       shuttingDown = true;
       log.info("bot.stopping", `stopping on ${signal}`, { signal, queued: installs.waiting, handlers: pipeline.busy });
@@ -521,16 +532,16 @@ export function createBot<S extends SettingsSchema = {}, V extends Verbs = Verbs
         // retired the old token, so losing the new one loses the install. Its request times out by itself.
         // Almost always there is nothing to wait for. When there is, it is worth several seconds: Joystick has already
         // retired the old token, so losing the new one loses the install.
-        const waited = await Promise.race([installs.settled().then(() => true), Bun.sleep(REFRESH_WAIT_MS).then(() => false)]);
+        const waited = await Promise.race([installs.settled().then(() => true), Bun.sleep(tuning.shutdownRefreshWaitMs).then(() => false)]);
         if (!waited) log.error("bot.stopping_unfinished", "stopping while a token refresh is still unanswered: if Joystick completes it, that install's new tokens are lost");
-        if (app.server) await Promise.race([app.stop().catch(() => {}), Bun.sleep(500)]);
+        if (app.server) await Promise.race([app.stop().catch(() => {}), Bun.sleep(tuning.serverStopWaitMs)]);
         db.$client.close();
       } catch (e) {
         log.error("bot.stop_failed", "clean stop failed", {}, e);
       }
       if (def.onShutdown) {
         try {
-          await Promise.race([Promise.resolve().then(() => def.onShutdown!()), Bun.sleep(SHUTDOWN_HOOK_MS)]);
+          await Promise.race([Promise.resolve().then(() => def.onShutdown!()), Bun.sleep(tuning.shutdownHookMs)]);
         } catch (e) {
           log.error("bot.shutdown_hook_failed", "onShutdown failed", {}, e);
         }

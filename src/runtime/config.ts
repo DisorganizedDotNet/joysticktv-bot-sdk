@@ -10,6 +10,15 @@ export function loadConfig(defaults: { dbPath: string }) {
   return {
     clientId: env.JOYSTICK_CLIENT_ID ?? "",
     clientSecret: env.JOYSTICK_CLIENT_SECRET ?? "",
+    // Joystick's addresses: its REST API and OAuth, its consent page, its gateway. Override to point at a test server.
+    joystickApiUrl: (env.JOYSTICK_API_URL ?? "https://api.joystick.tv").replace(/\/$/, ""),
+    joystickAuthorizeUrl: env.JOYSTICK_AUTHORIZE_URL ?? "https://joystick.tv/api/oauth/authorize",
+    joystickGatewayUrl: env.JOYSTICK_GATEWAY_URL ?? "wss://api.joystick.tv/cable",
+    // The bot's own install pages. The callback must match the redirect URL set on the bot's Joystick app.
+    installPath: env.INSTALL_PATH ?? "/install",
+    callbackPath: env.CALLBACK_PATH ?? "/callback",
+    installedPage: env.INSTALLED_PAGE ?? "/installed",
+    healthPath: env.HEALTH_PATH ?? "/health",
     publicUrl: (env.PUBLIC_URL ?? "http://localhost:3000").replace(/\/$/, ""),
     port: num(env.PORT, 3000),
     // The address the web server listens on. Unset: every interface, or this machine only when the test routes are on.

@@ -126,7 +126,7 @@ test("messages that are dropped (too many waiting, or too old) leave the record 
 });
 
 test("the store's record: taken by exactly one caller, kept per channel, removed with the channel, pruned by age", () => {
-  const bot = createBot({ info: { name: "J", slug: "journal", command: "j", emoji: "📓", operatorName: "Test", contactEmail: "" }, scopes: [], ...minimalCommands }, { config: { dbPath: ":memory:", publicUrl: "http://localhost" }, logSink: () => {} });
+  const bot = createBot({ info: { name: "J", slug: "journal", emoji: "📓", operatorName: "Test", contactEmail: "" }, scopes: [], ...minimalCommands }, { config: { dbPath: ":memory:", publicUrl: "http://localhost" }, logSink: () => {} });
   const out = bot.rt.store.outgoing;
   const now = Date.now();
   const a = out.add("ch1", { kind: "whisper", text: "psst", to: "kat", important: true }, now);

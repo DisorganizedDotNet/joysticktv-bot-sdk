@@ -5,10 +5,10 @@ import { flushTelemetry } from "./telemetry"; // first: before the bot is create
 import { createBot, defineCommands } from "@disorganizeddotnet/joysticktv-bot-sdk";
 
 const bot = createBot({
-  info: { name: "Points", slug: "points", command: "points", emoji: "⭐", operatorName: "You", contactEmail: "you@example.com" },
+  info: { name: "Points", slug: "points", emoji: "⭐", operatorName: "You", contactEmail: "you@example.com" },
   scopes: ["chat:read", "chat:write", "stream:read"],
-  commands: defineCommands({ status: { what: "Says hello", reply: "chat" } }, { overlay: false }),
-  handlers: { status: (ctx) => ctx.reply("hello") },
+  commands: defineCommands({ hello: { trigger: "!hello", what: "Says hello", reply: "chat" } }),
+  handlers: { hello: (ctx) => ctx.reply("hello") },
   // Runs inside the event's trace: the flag's answer and this log line are attached to it.
   onTip: async (ctx, tip) => {
     const double = await bot.rt.flags.boolean("double-points", false, { channelId: ctx.channelId });

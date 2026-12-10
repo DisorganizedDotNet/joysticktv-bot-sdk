@@ -62,6 +62,8 @@ export function createJoystickApi(o: {
   /** The channel's current access token; `force` asks for a refreshed one (after a 401). */
   token(channelId: string, force: boolean): Promise<string>;
   timeoutMs?: number;
+  /** Joystick's address (the bot's config). */
+  baseUrl?: string;
   /** Told about every call once it has an answer (status 0: none), for metrics. */
   onCall?(call: { method: string; route: string; status: number; seconds: number }): void;
 }): JoystickApi {
@@ -92,7 +94,7 @@ export function createJoystickApi(o: {
   async function request(channelId: string, method: HttpMethod, path: string, body: unknown, onStatus: (status: number) => void): Promise<{ status: number; value: any }> {
     // The token only ever goes to Joystick: a full URL is refused rather than followed.
     if (!path.startsWith("/") || path.startsWith("//")) throw new JoystickApiError(0, "path must start with /", method, path);
-    const url = `${API}${path.startsWith("/api/") ? path : `/api/v1${path}`}`;
+    const url = `${o.baseUrl ?? API}${path.startsWith("/api/") ? path : `/api/v1${path}`}`;
 
     const call = async (force: boolean) => {
       let token: string;

@@ -11,7 +11,6 @@ export type ChannelRow = typeof channelSettings.$inferSelect;
 export const newSecret = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
 const userKey = (u: string) => u.trim().toLowerCase();
 
-const SEEN_KEEP_MS = 7 * 86_400_000;
 /** The `nextAttemptAt` of a pending row that will never be run again. */
 export const NEVER = Number.MAX_SAFE_INTEGER;
 
@@ -19,7 +18,10 @@ export const NEVER = Number.MAX_SAFE_INTEGER;
  * `channelOf` reads the channel an access token belongs to. The store doesn't know how tokens are made: whoever creates
  * it says.
  */
-export function createStore(db: SdkDb, clock: Clock, channelOf: (accessToken: string) => string | null = () => null) {
+/** How long event ids are remembered, and how often they're cleaned up: the bot's tuning. */
+export type StoreOptions = { seenKeepMs: number; housekeepingMs: number };
+
+export function createStore(db: SdkDb, clock: Clock, channelOf: (accessToken: string) => string | null = () => null, o: StoreOptions = { seenKeepMs: 7 * 86_400_000, housekeepingMs: 3_600_000 }) {
   /** Last streamer username saved per channel, so noteStreamer only touches the database when it changes. */
   const streamerSeen = new Map<string, string>();
   let lastPrune = 0;
@@ -78,7 +80,7 @@ export function createStore(db: SdkDb, clock: Clock, channelOf: (accessToken: st
         .onConflictDoNothing()
         .returning({ id: seenEvents.id })
         .all();
-      if (clock.now() - lastPrune > 3_600_000) store.pruneSeen();
+      if (clock.now() - lastPrune > o.housekeepingMs) store.pruneSeen();
       return inserted.length > 0;
     },
 
@@ -252,7 +254,7 @@ export function createStore(db: SdkDb, clock: Clock, channelOf: (accessToken: st
     /** Deletes event ids older than a week (also run hourly by the bot, so a quiet bot forgets them too). */
     pruneSeen() {
       lastPrune = clock.now();
-      db.delete(seenEvents).where(lt(seenEvents.at, clock.now() - SEEN_KEEP_MS)).run();
+      db.delete(seenEvents).where(lt(seenEvents.at, clock.now() - o.seenKeepMs)).run();
     },
 
     channels: {

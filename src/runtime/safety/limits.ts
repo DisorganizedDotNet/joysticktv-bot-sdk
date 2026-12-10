@@ -41,6 +41,8 @@ export class WindowLimiter {
   constructor(
     private windowMs: number,
     private clock: Clock = systemClock,
+    /** The most keys remembered at once (the bot's `limiterMaxKeys`). */
+    private maxKeys: number = MAX_KEYS,
   ) {}
 
   /**
@@ -52,25 +54,25 @@ export class WindowLimiter {
     const now = this.clock.now();
     let w = this.windows.get(key);
     if (!w || now - w.start >= this.windowMs) {
-      if (this.windows.size >= 20_000) {
+      if (this.windows.size >= Math.min(20_000, this.maxKeys)) {
         // Swept at most once a second (sweeping on every new key would cost the whole table each time).
         if (now - this.swept >= 1000) {
           this.swept = now;
           for (const [k, v] of this.windows) if (now - v.start >= this.windowMs) this.windows.delete(k);
         }
-        if (this.windows.size >= MAX_KEYS) {
+        if (this.windows.size >= this.maxKeys) {
           if (coarse === undefined || coarse === key) return false;
           // The coarse keys get their own, smaller table, so they can't be crowded out the same way.
           let c = this.overflow.get(coarse);
           if (!c || now - c.start >= this.windowMs) {
-            if (this.overflow.size >= MAX_KEYS / 10) {
+            if (this.overflow.size >= this.maxKeys / 10) {
               if (now - this.overflowSwept >= 1000) {
                 this.overflowSwept = now;
                 for (const [k, v] of this.overflow) if (now - v.start >= this.windowMs) this.overflow.delete(k);
               }
               // That table is full too: every network there is seems to be sending new visitors. What is left is one
               // budget for all of them together, so some still get through.
-              if (this.overflow.size >= MAX_KEYS / 10) {
+              if (this.overflow.size >= this.maxKeys / 10) {
                 if (now - this.shared.start >= this.windowMs) this.shared = { start: now, count: 0 };
                 if (this.shared.count >= max * SHARED_BUDGET) return false;
                 this.shared.count++;

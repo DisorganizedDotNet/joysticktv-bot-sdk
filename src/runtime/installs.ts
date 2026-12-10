@@ -2,7 +2,8 @@
 // install's token for REST calls, and removing an install when the streamer takes the bot away.
 import { JoystickApiError } from "../joystick/http";
 import { Gateway } from "../joystick/gateway";
-import { REFRESH_EARLY_MS, tokenScope, type OAuth } from "../joystick/oauth";
+import { tokenScope, type OAuth } from "../joystick/oauth";
+import type { Tuning } from "./tuning";
 import type { Install, Store } from "../storage/store";
 import type { Logger } from "../telemetry/log";
 import type { Metrics } from "../telemetry/metrics";
@@ -27,6 +28,8 @@ export type InstallsOptions = {
   onStarted?(channelId: string): void;
   /** Joystick refused an action (already logged; for the heartbeat's count). */
   onRefused?(): void;
+  /** The bot's timings and limits. */
+  tuning: Tuning;
 };
 
 /** A queued message as the gateway action that sends it. */
@@ -94,7 +97,7 @@ export function createInstalls(o: InstallsOptions) {
     if (gw) return gw.token(force);
     const install = store.installs.byChannel(channelId);
     if (!install) throw new JoystickApiError(0, "channel not installed", "TOKEN", channelId);
-    if (!force && install.expiresAt - Date.now() > REFRESH_EARLY_MS) return install.accessToken;
+    if (!force && install.expiresAt - Date.now() > o.tuning.refreshEarlyMs) return install.accessToken;
     let p = refreshing.get(install.id);
     if (!p) {
       p = oauth
@@ -141,7 +144,7 @@ export function createInstalls(o: InstallsOptions) {
   const uninstallAsked = new Map<string, number>();
   async function confirmUninstalled(channelId: string) {
     const install = store.installs.byChannel(channelId);
-    if (!install || Date.now() - (uninstallAsked.get(channelId) ?? 0) < 10 * 60_000) return;
+    if (!install || Date.now() - (uninstallAsked.get(channelId) ?? 0) < o.tuning.uninstallRecheckMs) return;
     uninstallAsked.set(channelId, Date.now());
     try {
       // Both of its tokens must be dead: an access token alone can simply have expired.
@@ -187,11 +190,23 @@ export function createInstalls(o: InstallsOptions) {
         gw.closeSocket();
         carrier = undefined;
         clearTimeout(handoverTimer);
-        handoverTimer = setTimeout(() => !carrier && carry(nextCarrier(gw), "Joystick refused the last one's token"), Math.min(30_000, 1000 * 2 ** handovers++));
+        handoverTimer = setTimeout(() => !carrier && carry(nextCarrier(gw), "Joystick refused the last one's token"), Math.min(o.tuning.gatewayReconnectMaxMs, o.tuning.gatewayReconnectBaseMs * 2 ** handovers++));
       },
       saveTokens: (id, tokens, stored) => store.installs.rotate(id, tokens, stored),
       tag: o.tag,
       log,
+      url: config.joystickGatewayUrl,
+      times: {
+        staleMs: o.tuning.gatewayStaleMs,
+        watchdogMs: o.tuning.gatewayWatchdogMs,
+        freshCheckMs: o.tuning.tokenCheckMs,
+        refreshEarlyMs: o.tuning.refreshEarlyMs,
+        refreshRetryMs: o.tuning.refreshRetryMs,
+        refreshRetryMaxMs: o.tuning.refreshRetryMaxMs,
+        accessCheckMs: o.tuning.gatewayAccessCheckMs,
+        reconnectBaseMs: o.tuning.gatewayReconnectBaseMs,
+        reconnectMaxMs: o.tuning.gatewayReconnectMaxMs,
+      },
       onConnected: () => {
         if (!single) return void outboxes.get(gw)?.resume();
         handovers = 0;
@@ -240,6 +255,10 @@ export function createInstalls(o: InstallsOptions) {
       journal,
       journalPause,
       ready: () => !!via(gw)?.connected,
+      maxWaitMs: o.tuning.outboxMaxWaitMs,
+      maxTipsWaiting: o.tuning.outboxMaxTipsWaiting,
+      journalBusyMs: o.tuning.outboxJournalBusyMs,
+      retryMs: o.tuning.outboxRetryMs,
     });
     outboxes.set(gw, box);
     if (single && !install.channelId) log.warn("gateway.no_channel", "this install's token doesn't name its channel: with one connection for the whole bot, its events can't be told apart and are not handled", { install: install.id });

@@ -10,7 +10,7 @@ function makeTracker(log: string[]) {
   return (opts: BotOptions) => {
     const bot = createBot(
       {
-        info: { name: "Streams", slug: "streams", command: "streams", emoji: "📺", operatorName: "T", contactEmail: "" },
+        info: { name: "Streams", slug: "streams", emoji: "📺", operatorName: "T", contactEmail: "" },
         scopes: [],
         ...minimalCommands,
         onStreamStart: (ctx, s: StreamSession) => log.push(`start #${s.number} current=#${bot.rt.streams.current(ctx.channelId)?.number}`),

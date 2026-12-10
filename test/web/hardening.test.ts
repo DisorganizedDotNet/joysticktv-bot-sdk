@@ -3,13 +3,13 @@ import { expect, test } from "bun:test";
 import { statSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createBot, defineCommands, JoystickApiError, type BotOptions } from "../../src";
+import { createBot, defineCommands, wordCommands, JoystickApiError, type BotOptions } from "../../src";
 import { MAX_KEYS, WindowLimiter } from "../../src/runtime/safety/limits";
 import { errorFields } from "../../src/telemetry/log";
 import { minimalCommands, testBot } from "../../src/testing";
 import { limitKey } from "../../src/web/server";
 
-const info = (slug: string) => ({ name: "Hard", slug, command: "hard", emoji: "🧱", operatorName: "Test", contactEmail: "" });
+const info = (slug: string) => ({ name: "Hard", slug, emoji: "🧱", operatorName: "Test", contactEmail: "" });
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
 const jwt = (channel_id: string) => `x.${Buffer.from(JSON.stringify({ channel_id })).toString("base64url")}.y`;
 const freePort = () => {
@@ -21,14 +21,16 @@ const freePort = () => {
 
 test("a request body over the limit is refused before the bot reads it", async () => {
   const port = freePort();
-  const bot = createBot({ info: info("body"), scopes: [], ...minimalCommands }, { config: { port, dbPath: ":memory:", publicUrl: "http://localhost" }, logSink: () => {} });
+  const bot = createBot({ info: info("body"), scopes: [], ...minimalCommands, control: { web: true } }, { config: { port, dbPath: ":memory:", publicUrl: "http://localhost" }, logSink: () => {} });
   bot.start();
   try {
     const big = JSON.stringify({ values: Object.fromEntries(Array.from({ length: 20_000 }, (_, i) => [`k${i}`, i])) }); // about 250 KB
-    const res = await fetch(`http://127.0.0.1:${port}/api/control/not-a-secret/settings`, { method: "PUT", headers: { "content-type": "application/json" }, body: big }).catch((e) => e as Error);
+    const url = `http://127.0.0.1:${port}/api/control/actions/settings.set`;
+    const headers = { "content-type": "application/json", "x-control-secret": "not-a-secret" };
+    const res = await fetch(url, { method: "POST", headers, body: big }).catch((e) => e as Error);
     // Bun answers 413, or closes the connection once it has seen enough: either way the body was not accepted.
     expect(res instanceof Response ? res.status : 413).toBe(413);
-    const small = await fetch(`http://127.0.0.1:${port}/api/control/not-a-secret/settings`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ values: { a: 1 } }) });
+    const small = await fetch(url, { method: "POST", headers, body: JSON.stringify({ args: { values: { a: 1 } } }) });
     expect(small.status).toBe(404); // read, and answered: no such control link
   } finally {
     bot.stop();
@@ -43,9 +45,9 @@ test("the test routes can't be turned on with a public address", () => {
 });
 
 test("the control API and the install redirect are never cacheable", async () => {
-  const t = testBot((o: BotOptions) => createBot({ info: info("cache"), scopes: [], ...minimalCommands }, { ...o, fetch: async () => json({ access_token: jwt("ch1"), refresh_token: "r", expires_in: 864000 }), logSink: () => {} }));
+  const t = testBot((o: BotOptions) => createBot({ info: info("cache"), scopes: [], ...minimalCommands, control: { web: true } }, { ...o, fetch: async () => json({ access_token: jwt("ch1"), refresh_token: "r", expires_in: 864000 }), logSink: () => {} }));
   t.install();
-  const control = await t.bot.app.handle(new Request("http://localhost/api/control/~/", { headers: { "x-control-secret": t.secret() } }));
+  const control = await t.bot.app.handle(new Request("http://localhost/api/control", { headers: { "x-control-secret": t.secret() } }));
   expect(control.status).toBe(200);
   expect(control.headers.get("cache-control")).toBe("no-store");
   const callback = await t.bot.app.handle(new Request("http://localhost/callback?code=abc"));
@@ -120,7 +122,7 @@ test("a Joystick API error says which endpoint family and status, never the path
 test("a whisper Joystick accepts but doesn't send is not 'sent': the reply falls back to chat, the control link to its hint", async () => {
   const t = testBot((o: BotOptions) =>
     createBot(
-      { info: info("whisper"), scopes: [], commands: defineCommands({ status: { what: "Private answer" } }, { overlay: false }), handlers: { status: (ctx) => ctx.reply("your private answer") } },
+      { info: info("whisper"), scopes: [], commands: wordCommands("hard", { "": { what: "Private answer", reply: "whisper" }, control: { what: "Control link", who: "streamer", reply: "whisper" } }, { bareId: "status" }), handlers: { status: (ctx) => ctx.reply("your private answer"), control: (ctx) => ctx.sendControlLink() }, control: { web: true } },
       { ...o, fetch: async () => json({ sent: false, username: "kat" }), logSink: () => {} },
     ),
   );
@@ -139,12 +141,12 @@ test("a whisper Joystick accepts but doesn't send is not 'sent': the reply falls
 
 test("an error hook that fails, by throwing or by a rejected promise, is reported and never ends the process", () => {
   const script = `
-    import { createBot, defineCommands } from "${new URL("../../src/index.ts", import.meta.url).pathname}";
+    import { createBot, defineCommands, wordCommands } from "${new URL("../../src/index.ts", import.meta.url).pathname}";
     import { testBot } from "${new URL("../../src/testing/index.ts", import.meta.url).pathname}";
     const lines = [];
     const t = testBot((o) => createBot({
-      info: { name: "H", slug: "hook", command: "h", emoji: "x", operatorName: "", contactEmail: "" }, scopes: [],
-      commands: defineCommands({ status: { what: "s" } }, { overlay: false }),
+      info: { name: "H", slug: "hook", emoji: "x", operatorName: "", contactEmail: "" }, scopes: [],
+      commands: wordCommands("h", { "": { what: "s", reply: "whisper" } }, { bareId: "status" }),
       handlers: { status: () => { throw new Error("handler bug"); } },
       onError: async () => { throw new Error("the error tracker is down"); },
     }, { ...o, logSink: (_l, line) => lines.push(JSON.parse(line)) }));
@@ -237,7 +239,7 @@ test("an error hook that returns a rejecting promise-like, not a native Promise,
       {
         info: info("thenable"),
         scopes: [],
-        commands: defineCommands({ status: { what: "s" } }, { overlay: false }),
+        commands: wordCommands("hard", { "": { what: "s", reply: "whisper" } }, { bareId: "status" }),
         handlers: { status: () => { throw new Error("handler bug"); } },
         onError: (() => ({ then: (_ok: unknown, fail: (e: Error) => void) => setTimeout(() => fail(new Error("tracker down")), 1) })) as any,
       },
