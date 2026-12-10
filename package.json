@@ -2,7 +2,7 @@
   "name": "@disorganizeddotnet/joysticktv-bot-sdk",
   "version": "0.1.2",
   "description": "Unofficial SDK for building Joystick.tv chat bots with Bun: OAuth installs, the gateway connection, commands, settings, spam protection and a streamer control API.",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/DisorganizedDotNet/joysticktv-bot-sdk.git"
