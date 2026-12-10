@@ -1,7 +1,6 @@
 # Tuning, messages and addresses
 
-Nothing the SDK does on a timer, limits by a number or says in words is fixed in its code. Each has a default, and a
-bot can change it.
+What the SDK does on a timer, limits by a number or says in words has a default, and a bot can change it.
 
 ## Tuning
 
@@ -19,7 +18,9 @@ createBot({ ..., tuning: { tipRetryMs: [5_000, 60_000], helpChunkChars: 300, shu
 ## Messages
 
 `messages` replaces any text the SDK shows: usage lines, help, the link whispers and their fallbacks, what control
-actions answer, and the labels of the settings it adds. For a bot's own voice, or another language.
+actions answer (including why a setting was refused, `settings.errors`), the labels of the settings it adds, and the
+plain-text bodies of the web server's own error answers (`web`: too many requests, internal error, not found). For a
+bot's own voice, or another language.
 
 ```ts
 createBot({
@@ -32,7 +33,9 @@ createBot({
 });
 ```
 
-`DEFAULT_MESSAGES` has every one.
+`DEFAULT_MESSAGES` has every one. Two things are outside it: the control client (`createControlClient`) runs in a page
+or another program, so its two fallback lines are its own `messages` option; and a request the web framework itself
+rejects (a malformed body, say) gets that framework's answer.
 
 ## Addresses and paths
 

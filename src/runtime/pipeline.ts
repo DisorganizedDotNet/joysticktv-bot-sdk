@@ -311,6 +311,84 @@ export function createPipeline<S extends SettingsSchema>(
     return "taken";
   }
 
+  // ---------- typed tips (`typedTipMessages`) ----------
+  // Joystick's tipped event doesn't carry what the viewer typed after `!tip <amount>`: that is only in their own chat
+  // line, sent as an ordinary message around the same time. So a tip without a message is stored held (no run started)
+  // until that line arrives (same channel, viewer and amount) or `typedTipWaitMs` passes, and a line that came first
+  // waits as long for its tip. One line labels one tip, oldest first. The held tip is in the database, so a restart
+  // during the wait doesn't lose it: the retry pass then runs it without the message. The lines are in memory only.
+  /** Joystick's own tip command as typed in chat, with a message after the amount. */
+  const TIP_LINE = /^!tip\s+(\d{1,9})\s+(\S.*)$/i;
+  const heldTips = new Map<string, { tip: Tip; at: number }[]>();
+  const tipLines = new Map<string, { message: string; at: number }[]>();
+  const tipKey = (channelId: string, username: string, amount: number) => `${channelId}\n${username.toLowerCase()}\n${amount}`;
+  const inWait = (at: number) => rt.clock.now() - at <= t.typedTipWaitMs;
+  /** Takes the oldest entry still inside the wait, dropping the key once it's empty. */
+  function takeWaiting<T extends { at: number }>(map: Map<string, T[]>, key: string): T | undefined {
+    const list = map.get(key);
+    if (!list) return undefined;
+    const i = list.findIndex((x) => inWait(x.at));
+    const [found] = i < 0 ? [] : list.splice(i, 1);
+    if (list.length === 0) map.delete(key);
+    return found;
+  }
+  const pushTo = <T,>(map: Map<string, T[]>, key: string, v: T) => void (map.get(key)?.push(v) ?? map.set(key, [v]));
+  // No names or text in the log: the order and gap show how Joystick really sends the pair, to tune the wait.
+  const paired = (tip: Tip, order: "tip_first" | "chat_first", gapMs: number) =>
+    log.info("tip.typed_message", "typed tip paired with its chat line", { channel: tip.channelId, amount: tip.amount, order, gap_ms: gapMs });
+
+  /** Stores a tip that came without a message, held for its chat line. Outcomes as `takeInTip`. */
+  function holdTip(tip: Tip): "taken" | "duplicate" | "waiting" | "failing" {
+    let fresh: boolean;
+    try {
+      fresh = rt.store.pending.accept(tip.eventId!, "tipped", tip.channelId, tip as unknown as Record<string, unknown>, t.typedTipWaitMs, true);
+    } catch {
+      // The database can't take it right now: the usual intake holds it in memory, says so, and tries again.
+      return takeInTip(tip);
+    }
+    if (!fresh) return "duplicate";
+    metrics.event("tipped");
+    stats.tips++;
+    pushTo(heldTips, tipKey(tip.channelId, tip.username, tip.amount), { tip, at: rt.clock.now() });
+    return "taken";
+  }
+
+  /** A viewer's chat line: if it's `!tip <amount> <message>`, it gives its message to their held tip, or waits for it. */
+  function noteTipLine(chat: Chat) {
+    const m = chat.text.trim().match(TIP_LINE);
+    if (!m) return;
+    const key = tipKey(chat.channelId, chat.username, Number(m[1]));
+    const message = m[2]!.trim();
+    const held = takeWaiting(heldTips, key);
+    if (!held) return pushTo(tipLines, key, { message, at: rt.clock.now() });
+    const tip: Tip = { ...held.tip, message };
+    let mine: boolean;
+    try {
+      mine = rt.store.pending.release(tip.eventId!, tip as unknown as Record<string, unknown>, t.tipLeaseMs);
+    } catch (e) {
+      // The tip stays stored as it is: the retry pass runs it once its wait is over, without the message.
+      return log.warn("tip.typed_message_lost", "a typed tip's chat line couldn't be attached (the database was busy): the tip is handled without its message", { channel: tip.channelId, event_id: tip.eventId }, e);
+    }
+    if (!mine) return; // the retry pass started it a moment ago, as it was stored
+    paired(tip, "tip_first", rt.clock.now() - held.at);
+    deliverTip(tip, tip.eventId, 1);
+  }
+
+  /** Forgets held tips whose wait is over (the retry pass runs them from the database) and lines that had no tip. */
+  function pruneTyped() {
+    for (const [key, list] of heldTips) {
+      const kept = list.filter((x) => inWait(x.at));
+      if (kept.length) heldTips.set(key, kept);
+      else heldTips.delete(key);
+    }
+    for (const [key, list] of tipLines) {
+      const kept = list.filter((x) => inWait(x.at));
+      if (kept.length < list.length) log.info("tip.typed_line_unpaired", "a typed !tip line had no tip", { channel: key.split("\n")[0], lines: list.length - kept.length });
+      if (kept.length) tipLines.set(key, kept);
+      else tipLines.delete(key);
+    }
+  }
+
   const hasWhisper = (channelId: string) => !!rt.store.channels.find(channelId)?.scope?.split(/\s+/).includes(WHISPER_SCOPE);
 
   /**
@@ -323,7 +401,7 @@ export function createPipeline<S extends SettingsSchema>(
     if (!hasWhisper(channelId)) return texts.forEach(toChat);
     void (async () => {
       for (const text of texts) if (!(await rt.whisper(channelId, username, text))) toChat(text);
-    })();
+    })().catch(fail("reply", channelId)); // queueing chat can fail (a busy database): never an unhandled rejection
   }
 
   /**
@@ -482,7 +560,7 @@ export function createPipeline<S extends SettingsSchema>(
         // Answered even while paused: pausing and resuming are control actions too.
         if (r.ok && cmd.reply === "chat" && publicOk) rt.say(ch, text, "command", undefined, { evenIfPaused: true });
         else whisper(text);
-      });
+      }).catch(fail(`control ${action}`, ch));
       return;
     }
 
@@ -564,8 +642,14 @@ export function createPipeline<S extends SettingsSchema>(
         const deliver = !tip.test && !!def.onTip && (!blocked || !!def.receiveBlockedTips);
         // A tip the bot will handle is stored as pending in the same step that records its id, so from then on it is
         // either handled or still waiting: never lost between the two.
+        // A bot that reads typed tip messages: a tip without one takes its chat line's, or waits for it (see above).
+        const typed = deliver && !!def.typedTipMessages && !forBot.message;
+        const line = typed ? takeWaiting(tipLines, tipKey(tip.channelId, tip.username, tip.amount)) : undefined;
+        const withLine: Tip = line ? { ...forBot, message: line.message } : forBot;
+        if (line) paired(tip, "chat_first", rt.clock.now() - line.at);
         if (deliver && tip.eventId) {
-          if (takeInTip(forBot) === "duplicate") (stats.tips_dup++, metrics.duplicate("tipped"));
+          const outcome = typed && !line ? holdTip(forBot) : takeInTip(withLine);
+          if (outcome === "duplicate") (stats.tips_dup++, metrics.duplicate("tipped"));
           return;
         }
         if (!rt.store.seen(tip.eventId)) return void (stats.tips_dup++, metrics.duplicate("tipped"));
@@ -579,7 +663,7 @@ export function createPipeline<S extends SettingsSchema>(
         }
         stats.tips++;
         // No event id: it can't be tracked, so it gets one try.
-        if (deliver) deliverTip(forBot, undefined, 1);
+        if (deliver) deliverTip(withLine, undefined, 1);
         return;
       }
       const chat = parseChat(ev);
@@ -588,6 +672,7 @@ export function createPipeline<S extends SettingsSchema>(
         if (!rt.store.seen(chat.eventId)) return void (stats.chats_dup++, metrics.duplicate("new_message"));
         stats.chats++;
         metrics.event("new_message");
+        if (def.typedTipMessages && def.onTip && !chat.roles.bot) noteTipLine(chat);
         return handleChat(chat);
       }
 
@@ -632,6 +717,7 @@ export function createPipeline<S extends SettingsSchema>(
      * second. Safe to run in several processes on one database: each tip is taken by one of them.
      */
     retryPending() {
+      pruneTyped();
       // While the database is locked by something else, every statement waits out its whole timeout with the event
       // loop stopped (nothing else runs: no renewals, no chat). So the pass ends at the first sign of it, and the next
       // one, a second later, starts over.
@@ -712,9 +798,9 @@ export function createPipeline<S extends SettingsSchema>(
             continue;
           }
           if (!rt.store.pending.claim(row, t.tipLeaseMs)) continue; // another process, or another pass, took it
-          stats.tips_retried++;
-          metrics.retried("tipped");
-          deliverTip(tip, row.id, row.attempts + 1, row.receivedAt);
+          // A held tip (no run started yet) gets its first run here: that isn't a retry.
+          if (row.attempts > 0) (stats.tips_retried++, metrics.retried("tipped"));
+          deliverTip(tip, row.id, row.attempts + 1, row.attempts > 0 ? row.receivedAt : undefined);
         } catch (e) {
           if (busy(e)) return;
           // One row that can't be dealt with must not stop the others being looked at.
@@ -731,6 +817,8 @@ export function createPipeline<S extends SettingsSchema>(
     forgetChannel(channelId: string): number {
       const before = parked.length;
       parked = parked.filter((t) => t.channelId !== channelId);
+      // Tips held for a chat line (their rows go with the channel's other pending events) and lines waiting for a tip.
+      for (const map of [heldTips, tipLines]) for (const key of map.keys()) if (key.startsWith(`${channelId}\n`)) map.delete(key);
       return before - parked.length;
     },
     /** The note on rows this bot has no handler for (so housekeeping can find them). */

@@ -4,9 +4,9 @@ import { resolve, sep } from "node:path";
 /**
  * Serves a built static site (written for Astro's output, whose hashed assets live in /_astro/). `/a/b` tries `a/b`, `a/b/index.html` and `a/b.html`.
  * `controlPage` (with web control on) is served with no caching and no referrer: the page it opens carries a channel's
- * secret in its fragment, which its script reads.
+ * secret in its fragment, which its script reads. `notFoundText` is the 404 body when the site has no 404 page.
  */
-export function staticSite(dist: string | undefined, controlPage: string | null = null) {
+export function staticSite(dist: string | undefined, controlPage: string | null = null, notFoundText = "Not found") {
   const root = dist ? resolve(dist) : null;
 
   const find = async (path: string) => {
@@ -26,7 +26,7 @@ export function staticSite(dist: string | undefined, controlPage: string | null 
 
   const notFound = async () => {
     const page = await find("/404");
-    return new Response(page ?? "Not found", { status: 404, headers: page ? {} : { "content-type": "text/plain" } });
+    return new Response(page ?? notFoundText, { status: 404, headers: page ? {} : { "content-type": "text/plain" } });
   };
 
   const cache = (path: string) =>
