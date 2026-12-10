@@ -1,7 +1,8 @@
 import { integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
-// The SDK's own tables. A bot puts these in its Drizzle schema next to its own tables, so its migrations create both.
-// Changing a column here means a new migration in every bot built on the SDK.
+// The SDK's own tables. The SDK creates and migrates them itself (src/storage/migrations, recorded in
+// `__sdk_migrations`); a bot imports them from here only to query them, and keeps them out of its own Drizzle Kit config.
+// Changing a column here means a new SDK migration (`bun run db:generate`).
 
 export const installs = sqliteTable("installs", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -28,7 +29,7 @@ export const pendingEvents = sqliteTable("pending_events", {
   channelId: text("channel_id").notNull(),
   payload: text("payload", { mode: "json" }).$type<Record<string, unknown>>().notNull(),
   receivedAt: integer("received_at").notNull(),
-  /** How many times the handler has failed on it. */
+  /** How many runs of the handler have started for it (0: held, none started yet). A run that never reports back still counts. */
   attempts: integer("attempts").notNull().default(0),
   /** Not before this time (ms): when it arrived plus a head start for the first run, then a growing wait per failure. */
   nextAttemptAt: integer("next_attempt_at").notNull(),
@@ -100,4 +101,4 @@ export const blockedUsers = sqliteTable(
   (t) => [primaryKey({ columns: [t.channelId, t.userKey] })],
 );
 
-export const sdkSchema = { installs, seenEvents, pendingEvents, channelSettings, blockedUsers, streamSessions };
+export const sdkSchema = { installs, seenEvents, pendingEvents, outgoingMessages, channelSettings, blockedUsers, streamSessions };

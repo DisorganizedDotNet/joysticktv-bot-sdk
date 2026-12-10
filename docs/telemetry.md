@@ -27,7 +27,7 @@ On Bun, three things differ from Node:
 | Span | When | Attributes |
 |---|---|---|
 | `joystick.event` | every event from Joystick | `joystick.event.type`, `joystick.channel.id`, `joystick.event.id` |
-| `bot.handler` | a handler or command of yours runs | `bot.handler` (`onTip`, `!word verb`…), `joystick.channel.id` |
+| `bot.handler` | a handler or command of yours runs | `bot.handler` (`onTip`, `command:<id>`, `control <action>`…), `joystick.channel.id` |
 | `joystick.rest` | a call to Joystick's REST API | `http.request.method`, `joystick.rest.route`, `http.response.status_code` |
 | `HTTP <method>` | a request to the bot's web server | `http.request.method`, `http.route.group`, `http.response.status_code` |
 
@@ -48,7 +48,7 @@ Every metric has a `bot` attribute (the bot's slug).
 | `bot.events.abandoned` | counter | `type` |
 | `bot.handler.duration` | histogram, seconds | `handler` |
 | `bot.handler.errors` | counter | `handler` |
-| `bot.commands` | counter | `verb`, `outcome` (`ran`, `help`, `bad_arguments`, `blocked`, `paused`, `not_allowed`, `cooldown`, `channel_limit`, `mod_limit`) |
+| `bot.commands` | counter | `verb` (the command's id, or `control:<action>`), `outcome` (`ran`, `bad_arguments`, `blocked`, `paused`, `not_allowed`, `cooldown`, `channel_limit`, `mod_limit`) |
 | `joystick.installs` | gauge | |
 | `joystick.gateway.connected` | gauge | |
 | `joystick.gateway.disconnects` | counter | `code` |

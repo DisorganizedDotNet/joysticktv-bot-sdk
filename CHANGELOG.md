@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.2
+
+- **The channel's owner is only who Joystick names as its streamer.** Joystick's `streamer` badge doesn't mean "owns
+  this channel": a streamer chatting in someone else's channel carries it too, and was given the owner's and mods'
+  commands, chat control and the control link there. `chat.roles.streamer` is now true only when the author is the
+  streamer named on the message; with none named, nobody is the owner, and `chat.streamer` is no longer guessed from
+  the badge.
+- **`typedTipMessages`**: what a viewer types after `!tip <amount>` isn't in Joystick's tip event. A bot that sets it
+  gets the text as `tip.message`, paired from the viewer's own chat line (same channel, viewer and amount, within
+  `typedTipWaitMs`, either order). A tip waiting for its line is stored, so a restart doesn't lose it.
+- **A setting of the wrong kind is refused.** Saving text where a number goes, a number where text goes, or a choice
+  that isn't offered used to save the default and answer "Saved."; each now answers why, and nothing is saved.
+  `settingsError` takes the wording as a third argument.
+- **A control action never rejects.** A failure before the action ran (a busy database) rejected `rt.control.run` and
+  the chat transport; it now answers `failed` like any other. A whispered reply that can't be queued is reported, not
+  left as an unhandled rejection.
+- **More texts are the bot's**: `messages.control.usage`, `messages.settings.errors` and `messages.web`; the control
+  client takes `messages`. The docs no longer say every text is.
+- Removed code nothing reached (an `unknownLink` branch in the web server, `parseChatArgs`), and `help` from
+  `CommandOutcome` (never recorded). The SDK's schema object now lists `outgoing_messages` too.
+
 ## 0.2.1
 
 - A bot's control actions no longer widen its settings' type: `ctx.settings` and `rt.settingsFor` keep the bot's own

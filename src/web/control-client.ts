@@ -13,6 +13,11 @@ export type ControlClientOptions = {
   /** Default "x-control-secret" (the bot's `control.web.header`). */
   header?: string;
   fetch?: typeof fetch;
+  /**
+   * What the client itself says when the bot's answer can't be read (a proxy's error page, a network failure):
+   * `slowDown` for a 429, `failed` for anything else.
+   */
+  messages?: { slowDown?: string; failed?: string };
 };
 
 type ActionsOf<A> = { [K in keyof A]: A[K] extends ActionDef<any, infer Args, infer D> ? { args: ArgsOf<{ args: Args }>; data: D } : never };
@@ -29,7 +34,7 @@ export function createControlClient<A extends Record<string, ActionDef<any, any,
     try {
       return (await res.json()) as ControlResult<D>;
     } catch {
-      return { ok: false, message: res.status === 429 ? "Slow down a moment." : "That didn't work.", code: "failed" };
+      return { ok: false, message: res.status === 429 ? (o.messages?.slowDown ?? "Slow down a moment.") : (o.messages?.failed ?? "That didn't work."), code: "failed" };
     }
   };
   return {

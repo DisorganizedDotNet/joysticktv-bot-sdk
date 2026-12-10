@@ -96,8 +96,11 @@ export function createStore(db: SdkDb, clock: Clock, channelOf: (accessToken: st
       /**
        * Takes an event in: records its id as seen and stores it as pending with its first run started and leased to
        * the caller, together or not at all. False if the id was seen before (nothing is stored).
+       *
+       * `held`: no run is started. The row waits `leaseMs` (for something that completes it, see `release`), then is
+       * due like any other and gets its first run from the retry pass.
        */
-      accept(id: string, type: string, channelId: string, payload: Record<string, unknown>, leaseMs: number): boolean {
+      accept(id: string, type: string, channelId: string, payload: Record<string, unknown>, leaseMs: number, held = false): boolean {
         const now = clock.now();
         return db.transaction(
           (tx) => {
@@ -108,13 +111,27 @@ export function createStore(db: SdkDb, clock: Clock, channelOf: (accessToken: st
             return (
               tx
                 .insert(pendingEvents)
-                .values({ id, type, channelId, payload, receivedAt: now, attempts: 1, nextAttemptAt: now + leaseMs })
+                .values({ id, type, channelId, payload, receivedAt: now, attempts: held ? 0 : 1, nextAttemptAt: now + leaseMs })
                 .onConflictDoNothing()
                 .returning({ id: pendingEvents.id })
                 .all().length > 0
             );
           },
           { behavior: "immediate" },
+        );
+      },
+      /**
+       * Starts the first run of a held row with its payload completed. It succeeds for exactly one caller, and only
+       * while no run has started: once the retry pass has taken the row, it runs as it was stored.
+       */
+      release(id: string, payload: Record<string, unknown>, leaseMs: number): boolean {
+        return (
+          db
+            .update(pendingEvents)
+            .set({ payload, attempts: 1, nextAttemptAt: clock.now() + leaseMs })
+            .where(and(eq(pendingEvents.id, id), eq(pendingEvents.attempts, 0), ne(pendingEvents.nextAttemptAt, NEVER)))
+            .returning({ id: pendingEvents.id })
+            .all().length > 0
         );
       },
       /**

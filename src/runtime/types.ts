@@ -269,6 +269,15 @@ export type BotDefinition<S extends SettingsSchema, C extends Commands = Command
    */
   receiveBlockedTips?: boolean;
   /**
+   * Set when the bot reads what a viewer typed after `!tip <amount>` (`tip.message`). Joystick's tipped event doesn't
+   * carry that text; it is only in the viewer's own `!tip <amount> <message>` chat line. With this on, the SDK pairs
+   * the two (same channel, viewer and amount, within `typedTipWaitMs`, either order) and `onTip` gets the tip once,
+   * with the typed message. The cost: a tip that came without a message reaches `onTip` only when its line arrives,
+   * or after that wait without one. The tip is stored while it waits, so a restart doesn't lose it (it is then handled
+   * without the message). Tip-menu purchases carry their item's title and never wait.
+   */
+  typedTipMessages?: boolean;
+  /**
    * Every chat message from a viewer (not bots, not blocked viewers), before commands run. Runs while paused.
    * Deduplicated by event id. Check `chat.visibility` before repeating anything in public: only "public" is ordinary chat.
    */

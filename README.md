@@ -17,13 +17,16 @@ SDK does the rest:
 - **The gateway.** Keeps the connection to Joystick open, reconnects when it drops, and turns its events into tips,
   chat messages, edited messages, viewers arriving or leaving, and stream starts and ends. Every other event Joystick
   sends (follows, subscriptions, tip goals, and whatever it adds next) reaches `onStreamEvent` with its data.
+- **Tips.** Stored before your handler runs, handled all-or-nothing and retried if it fails. What a viewer typed
+  after `!tip <amount>` isn't in Joystick's tip event; with `typedTipMessages` the SDK pairs the tip with the viewer's
+  own chat line so `tip.message` has it ([docs/migrations.md](docs/migrations.md)).
 - **Streams.** Knows whether each channel is live (Joystick's start and end events, and its stream status every
   minute) and keeps its streams, numbered from 1, in the database: `rt.streams.current(channelId)`, with
   `onStreamStart` and `onStreamEnd` once per stream. A restart mid-stream carries on in the same stream, and a start
   or end the bot missed is caught up from the stream status. `rt.isStreamer(channelId, username)` tells the channel's
   owner.
 - **Commands.** Matches messages to your commands (any trigger: `!points`, `!points board`, `?q`), checks who may run
-  each, parses typed arguments, and calls your handler. The commands are all yours; help and the overlay and control
+  each (the channel's owner is whoever Joystick names as its streamer, never just someone with a streamer badge), parses typed arguments, and calls your handler. The commands are all yours; help and the overlay and control
   links are helpers you offer under whatever command you like ([docs/commands.md](docs/commands.md)).
 - **Protection.** Per-viewer cooldowns, per-channel limits, blocked viewers, a pause switch, safe handling of viewer
   text, and paced outgoing chat. An event delivered twice is acted on once, and a message that isn't public is never
@@ -33,7 +36,7 @@ SDK does the rest:
 - **Streamer controls (optional).** Settings, pause, blocked viewers and your own actions, reachable over an HTTP API
   behind a secret per channel (for your control page, or a Discord bot), as chat commands, or in process
   ([docs/control.md](docs/control.md)). The SDK serves no page.
-- **Nothing fixed.** Every timing, limit, address and text the SDK uses has a default a bot can change
+- **Defaults you can change.** The SDK's timings, limits, addresses and texts each have a default a bot can change
   ([docs/tuning.md](docs/tuning.md)).
 - **Storage.** One SQLite file per bot. The SDK migrates its own tables; yours use [Drizzle](https://orm.drizzle.team).
 - **Telemetry.** JSON logs, OpenTelemetry traces and metrics, an error hook and OpenFeature flags, none of it ever
@@ -77,6 +80,7 @@ The bot reads its settings from the environment:
 | `GATEWAY_CONNECTIONS` | `per-install` (default): one gateway connection per installed channel. `single`: one connection for the whole bot, as Joystick's docs describe. See "Connections" below before turning it on |
 | `SEND_INTERVAL_MS`, `SEND_QUEUE_MAX` | Pacing of outgoing chat per channel (default one message per 2000 ms, 5 command replies waiting) |
 | `API_REQUESTS_PER_MINUTE` | Web requests allowed per visitor (default 240) |
+| `LOG_RAW_TIPS` | `false` stops the bot logging the shape (field names and value types, never values) of the first few events of each type after a start |
 | `ENABLE_TEST_ROUTES` | `true` adds routes that fake tips and chat. The server then answers this machine only, and it is refused unless `PUBLIC_URL` is a local address |
 | `JOYSTICK_API_URL`, `JOYSTICK_AUTHORIZE_URL`, `JOYSTICK_GATEWAY_URL`, `INSTALL_PATH`, `CALLBACK_PATH`, `INSTALLED_PAGE`, `HEALTH_PATH` | Joystick's addresses and the bot's own install and health paths ([docs/tuning.md](docs/tuning.md)) |
 
@@ -150,6 +154,7 @@ through OpenFeature: the SDK records, and your application decides where it goes
 | `@disorganizeddotnet/joysticktv-bot-sdk/telemetry` | `withSpan`, the logger, flag and error types |
 | `@disorganizeddotnet/joysticktv-bot-sdk/commands`, `/settings`, `/types` | plain data a bot's web pages can import |
 | `@disorganizeddotnet/joysticktv-bot-sdk/control-client` | a typed client for the control API, for a page or a program such as a Discord bot |
+| `@disorganizeddotnet/joysticktv-bot-sdk/static` | `staticSite`: the static-site server the bot uses for `webDist`, on its own |
 
 ## Testing a bot
 

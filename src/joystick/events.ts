@@ -3,10 +3,11 @@
 
 export type Roles = { streamer: boolean; mod: boolean; subscriber: boolean; bot: boolean };
 /**
- * `message` is the tipper's text: what they typed after `!tip <amount>`, or the tip menu item they picked.
+ * `message` is the tipper's text: the tip menu item they picked, or what they typed after `!tip <amount>`.
  * A tip-menu purchase carries the item's title in `data.tip_menu_item`, next to `who`, `how_much` and `is_test`; a plain
- * tip sends it null. Joystick doesn't document where a typed message goes, so other likely names are checked too,
- * skipping blank ones.
+ * tip sends it null. What a viewer typed after `!tip <amount>` is not in the event at all (seen on real tips): it is
+ * only in their own chat line, and reaches `message` for bots that set `typedTipMessages`. Other likely field names
+ * are still checked, skipping blank ones, in case Joystick starts sending it.
  */
 export type Tip = {
   eventId?: string;
@@ -29,6 +30,7 @@ export type Tip = {
 /**
  * A chat message. `eventId` is the message's id: pass it to the moderation calls (delete, mute, ban).
  * `streamer` is the channel owner's username when Joystick sends it (v2 messages do), so bots can name the channel.
+ * `roles.streamer` means the author is that owner, never just that they carry Joystick's streamer badge.
  * `visibility` is Joystick's own value; "public" is ordinary chat (and the default when Joystick sends none). A bot must
  * not answer anything else in public chat.
  */
@@ -109,7 +111,10 @@ function chatFromV2(ev: any): Chat | null {
   if (!author?.username || typeof text !== "string" || ev.channel_id == null) return null;
   const badges = badgeNames(author.badges);
   const streamerName = streamer?.username ? String(streamer.username).toLowerCase() : "";
-  const isStreamer = badges.includes("streamer") || streamerName === String(author.username).toLowerCase();
+  // Who owns the channel comes only from the streamer Joystick names on the message. Its `streamer` badge is not that:
+  // a streamer chatting in someone else's channel carries it there too, which would give them the owner's commands and
+  // control link. With no streamer named, nobody is taken for the owner.
+  const isStreamer = streamerName !== "" && streamerName === String(author.username).toLowerCase();
   return {
     eventId: eventId(ev),
     channelId: String(ev.channel_id),
@@ -121,7 +126,7 @@ function chatFromV2(ev: any): Chat | null {
       subscriber: badges.includes("subscriber") || !!subscription,
       bot: badges.includes("bot") || !!author.isBot,
     },
-    ...(streamer?.username ? { streamer: String(streamer.username) } : isStreamer ? { streamer: String(author.username) } : {}),
+    ...(streamer?.username ? { streamer: String(streamer.username) } : {}),
     visibility: typeof ev.data.visibility === "string" && ev.data.visibility ? ev.data.visibility.toLowerCase() : "public",
   };
 }

@@ -2,7 +2,7 @@
 // reach it. The core is a set of actions: the SDK's own (settings, pause, blocking viewers, replacing the access
 // link) and the bot's. Transports expose them, each optional: the web API (src/web/control.ts, for a page or any HTTP
 // client such as a Discord bot), chat commands (the pipeline), or your own code calling `run` in the same process.
-import { parseArgs, usage, type Arg, type ArgKind, type ArgsOf } from "./commands";
+import { usage, type Arg, type ArgKind, type ArgsOf } from "./commands";
 import { usernameShaped, ViewerInput } from "./safety/safe-text";
 import { resolveSettings, settingsError, type SettingDef, type SettingsSchema, type SettingsValues } from "./settings";
 import type { Messages } from "./messages";
@@ -104,6 +104,8 @@ export function createControl<S extends SettingsSchema>(deps: {
   who?: Partial<Record<string, "streamer" | "mods">>;
   /** What the actions answer. */
   messages: Messages["control"];
+  /** How a refused setting is worded (the bot's `messages.settings.errors`). */
+  settingErrors?: Messages["settings"]["errors"];
 }) {
   const m = deps.messages;
   const own = deps.actions ?? {};
@@ -199,15 +201,15 @@ export function createControl<S extends SettingsSchema>(deps: {
   }
 
   /**
-   * Runs an action for a channel, as `actor`. Never throws: a failure in a bot's action is reported as `failed` (and
-   * thrown to `onFailure` for logging).
+   * Runs an action for a channel, as `actor`. Never throws and never rejects: any failure, in the SDK's own checks or
+   * in a bot's action, is reported as `failed` (and handed to `onFailure` for logging).
    */
   async function run(channelId: string, actor: Actor, id: string, rawArgs: Record<string, unknown> = {}, onFailure?: (e: unknown) => void): Promise<ControlResult> {
-    if (!deps.isInstalled(channelId)) return { ok: false, message: m.notInstalled, code: "not_found" };
-    const info = list().find((a) => a.id === id);
-    if (!info) return { ok: false, message: m.noAction({ id }), code: "not_found" };
-    if (!allowed(info, actor)) return { ok: false, message: m.notAllowed, code: "not_allowed" };
     try {
+      if (!deps.isInstalled(channelId)) return { ok: false, message: m.notInstalled, code: "not_found" };
+      const info = list().find((a) => a.id === id);
+      if (!info) return { ok: false, message: m.noAction({ id }), code: "not_found" };
+      if (!allowed(info, actor)) return { ok: false, message: m.notAllowed, code: "not_allowed" };
       switch (id as BuiltinAction) {
         case "view":
           return { ok: true, data: view(channelId) };
@@ -217,7 +219,7 @@ export function createControl<S extends SettingsSchema>(deps: {
           const unknown = Object.keys(values).filter((k) => !Object.hasOwn(deps.schema, k));
           if (unknown.length) return { ok: false, message: m.noSetting({ key: unknown[0]! }), code: "bad_arguments" };
           const known = Object.fromEntries(Object.entries(values).map(([k, v]) => [k, fromText(deps.schema[k]!, v)]));
-          const error = settingsError(deps.schema, known);
+          const error = settingsError(deps.schema, known, deps.settingErrors);
           if (error) return { ok: false, message: error, code: "bad_arguments" };
           const row = deps.store.channels.get(channelId);
           deps.store.channels.setValues(channelId, resolveSettings(deps.schema, { ...row.values, ...known }));
@@ -243,23 +245,20 @@ export function createControl<S extends SettingsSchema>(deps: {
       }
       const a = own[id]!;
       const args = checkArgs(a.args ?? [], rawArgs);
-      if (!args) return { ok: false, message: `Usage: ${usage({ trigger: id, args: a.args ?? [] }, "chat")}`, code: "bad_arguments" };
+      if (!args) return { ok: false, message: m.usage({ line: usage({ trigger: id, args: a.args ?? [] }, "chat") }), code: "bad_arguments" };
       const ctx: ActionCtx<S> = { ...deps.channel(channelId), actor };
       return await a.run(ctx, args as never);
     } catch (e) {
-      onFailure?.(e);
+      try {
+        onFailure?.(e);
+      } catch {
+        // The failure is already being reported to the caller; a reporter that fails too changes nothing.
+      }
       return { ok: false, message: m.failed, code: "failed" };
     }
   }
 
-  /** Parses an action's arguments from chat words (for the chat transport). Null when they don't fit. */
-  const parseChatArgs = (id: string, tokens: string[]) => {
-    if (id === "block" || id === "unblock") return parseArgs({ args: builtinInfo.block.args as unknown as Arg[] }, tokens);
-    const a = own[id];
-    return a ? parseArgs({ args: a.args ?? [] }, tokens) : tokens.length ? null : {};
-  };
-
-  return { run, list, view, parseChatArgs, allowed };
+  return { run, list, view, allowed };
 }
 
 export type { SettingsValues };

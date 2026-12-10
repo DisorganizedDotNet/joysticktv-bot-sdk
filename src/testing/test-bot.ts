@@ -65,7 +65,11 @@ export function testBot<B extends Bot>(make: (opts: BotOptions) => B, opts: { co
     advance(seconds: number) {
       now += seconds * 1000;
     },
-    /** A tip in the shape Joystick sends: `who`, `how_much`, `tip_menu_item`, `is_test`. `test` makes it a streamer's test tip. */
+    /**
+     * A tip in the shape Joystick sends: `who`, `how_much`, `tip_menu_item`, `is_test`. `test` makes it a streamer's
+     * test tip. `message` is a tip-menu item's title. A typed tip (`!tip 50 dare1`) is two events, as on Joystick:
+     * `t.chat(user, "!tip 50 dare1")` and `t.tip(user, 50)` with no message (see `typedTipMessages`).
+     */
     tip(username: string, amount: number, o: { channel?: string; id?: string; message?: string; test?: boolean } = {}) {
       bot.handleEvent({
         v: 2,

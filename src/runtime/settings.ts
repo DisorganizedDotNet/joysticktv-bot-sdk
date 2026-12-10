@@ -41,11 +41,24 @@ const COLOR = /^#[0-9a-f]{6}$/i;
 /** A colour as "#rrggbb" in lower case, or null if it isn't one (no names, no short "#rgb", no alpha). */
 export const hexColor = (v: unknown): string | null => (typeof v === "string" && COLOR.test(v.trim()) ? v.trim().toLowerCase() : null);
 
-const textProblem = (def: Extract<SettingDef, { type: "text" }>, v: string): string | null => {
-  if (hasLink(v)) return "links aren't allowed";
-  if (def.pattern && !new RegExp(`^(?:${def.pattern})$`).test(v)) return def.patternHelp ?? "that value isn't allowed";
+const textProblem = (def: Extract<SettingDef, { type: "text" }>, v: string): "links" | "pattern" | null => {
+  if (hasLink(v)) return "links";
+  if (def.pattern && !new RegExp(`^(?:${def.pattern})$`).test(v)) return "pattern";
   return null;
 };
+
+/** The wording of `settingsError`'s answers: a bot's `messages.settings.errors`, or these. */
+export type SettingErrorMessages = Messages["settings"]["errors"];
+export const DEFAULT_SETTING_ERRORS: SettingErrorMessages = Object.freeze({
+  number: ({ label }) => `${label}: enter a number.`,
+  boolean: ({ label }) => `${label}: on or off.`,
+  choice: ({ label }) => `${label}: pick one of its options.`,
+  color: ({ label }) => `${label}: pick a colour (like #ff3d8b).`,
+  text: ({ label }) => `${label}: enter some text.`,
+  empty: ({ label }) => `${label}: can't be empty.`,
+  links: ({ label }) => `${label}: links aren't allowed.`,
+  pattern: ({ label, help }) => `${label}: ${help ?? "that value isn't allowed"}.`,
+});
 
 export type SettingsValues<S extends SettingsSchema> = {
   [K in keyof S]: S[K] extends { type: "number" } ? number : S[K] extends { type: "boolean" } ? boolean : string;
@@ -96,19 +109,42 @@ function coerce(def: SettingDef, v: unknown): number | boolean | string {
   }
 }
 
-/** Why a submitted value can't be saved (for the control page), or null. Only text and colour settings can be refused. */
-export function settingsError(schema: SettingsSchema, values: Record<string, unknown>): string | null {
+/**
+ * Why a submitted value can't be saved (for the control page), or null. A value of the wrong kind is refused, never
+ * quietly replaced by the default: a number that isn't one, a switch that isn't on or off, a choice that isn't offered,
+ * a colour that isn't "#rrggbb", text that is empty, has a link or misses its pattern. A number outside its range is
+ * not refused: it is saved as the nearest allowed value. Settings that weren't submitted are left alone.
+ */
+export function settingsError(schema: SettingsSchema, values: Record<string, unknown>, m: SettingErrorMessages = DEFAULT_SETTING_ERRORS): string | null {
   for (const [key, def] of Object.entries(schema)) {
     const v = values[key];
-    if (def.type === "color" && v !== undefined) {
-      if (!hexColor(v)) return `${def.label}: pick a colour (like #ff3d8b).`;
-      continue;
+    if (v === undefined) continue;
+    const label = def.label;
+    switch (def.type) {
+      case "number": {
+        const n = typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN;
+        if (!Number.isFinite(n)) return m.number({ label });
+        break;
+      }
+      case "boolean":
+        if (typeof v !== "boolean" && v !== "true" && v !== "false") return m.boolean({ label });
+        break;
+      case "select":
+        if (!def.options.some((o) => o.value === v)) return m.choice({ label });
+        break;
+      case "color":
+        if (!hexColor(v)) return m.color({ label });
+        break;
+      case "text": {
+        if (typeof v !== "string") return m.text({ label });
+        const line = oneLine(v, def.maxLength);
+        if (!line) return m.empty({ label });
+        const problem = textProblem(def, line);
+        if (problem === "links") return m.links({ label });
+        if (problem === "pattern") return m.pattern({ label, help: def.patternHelp });
+        break;
+      }
     }
-    if (def.type !== "text" || typeof v !== "string") continue;
-    const line = oneLine(v, def.maxLength);
-    if (!line) return `${def.label}: can't be empty.`;
-    const problem = textProblem(def, line);
-    if (problem) return `${def.label}: ${problem}.`;
   }
   return null;
 }

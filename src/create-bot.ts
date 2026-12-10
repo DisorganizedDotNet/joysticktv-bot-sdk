@@ -314,6 +314,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
     ...(def.control?.actions ? { actions: def.control.actions } : {}),
     ...(def.control?.who ? { who: def.control.who } : {}),
     messages: messages.control,
+    settingErrors: messages.settings.errors,
   });
 
   const pipeline = createPipeline(def, rt, log, metrics, onError, atomically, {
@@ -372,6 +373,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
     oauth,
     tuning,
     control: web ? { core: control, options: web, unknownLink: messages.control.unknownLink, onFailure } : null,
+    messages: messages.web,
     build: BUILD,
     installCount: () => installs.size,
     onInstalled: (install) => installs.start(install),

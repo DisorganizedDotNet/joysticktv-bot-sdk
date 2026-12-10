@@ -3,6 +3,7 @@
 import { Elysia, t } from "elysia";
 import type { OAuth } from "../joystick/oauth";
 import type { BotConfig } from "../runtime/config";
+import type { Messages } from "../runtime/messages";
 import { WindowLimiter, type Clock } from "../runtime/safety/limits";
 import type { SettingsSchema } from "../runtime/settings";
 import type { BotDefinition, Runtime } from "../runtime/types";
@@ -30,6 +31,8 @@ export type ServerOptions<S extends SettingsSchema> = {
   tuning: Tuning;
   /** Web control, when the bot has it on. */
   control: { core: ControlCore; options: WebControlOptions; unknownLink: string; onFailure(where: string, channelId: string): (e: unknown) => void } | null;
+  /** The plain-text bodies of the server's own error answers (the bot's `messages.web`). */
+  messages: Messages["web"];
   /** Identifies this build, so an open overlay can notice the bot was updated. */
   build: string;
   /** How many installs the bot has right now (for /health). */
@@ -156,18 +159,12 @@ export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
     .wrap((handle: (...args: unknown[]) => unknown, request: Request) => (...args: unknown[]) => traced(request, () => handle(...args)))
     // Unexpected errors get a plain 500: never echo internal messages (file paths, SQL) back to the client.
     .onError({ as: "global" }, ({ code, error, set, request }) => {
-      // An unknown control secret answers in JSON, so a control page can tell it apart from a proxy's 404 while the
-      // bot restarts (which must not read as "this link is dead").
-      if (code === "NOT_FOUND" && (error as Error)?.message === "Unknown control link") {
-        set.status = 404;
-        return { ok: false, unknownLink: true, message: "Unknown control link" };
-      }
       if (code === "NOT_FOUND" || code === "VALIDATION" || code === "PARSE" || code === "INVALID_COOKIE_SIGNATURE") return;
       if (typeof code === "number") return; // an explicit status(...) from a handler
       log.error("http.error", "request failed", { method: request.method }, error);
       o.onError(error, { where: `HTTP ${request.method}` });
       set.status = 500;
-      return "Internal error";
+      return o.messages.internalError;
     })
     .onRequest(({ request, server, set }) => {
       const path = new URL(request.url).pathname;
@@ -189,7 +186,7 @@ export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
         // An address that can't be read counts as unknown; it never fails the request.
       }
       if (!apiLimiter.allow(key, config.apiRequestsPerMinute, wider))
-        return new Response("Too many requests", { status: 429, headers: { "retry-after": "60" } });
+        return new Response(o.messages.tooManyRequests, { status: 429, headers: { "retry-after": "60" } });
     })
     // `build` changes with every new build (the git commit, or a per-start id when unknown), so an open overlay can
     // notice the bot was updated and reload itself.
@@ -237,7 +234,7 @@ export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
       );
   }
 
-  app.use(staticSite(def.webDist, o.control?.options.page ?? null));
+  app.use(staticSite(def.webDist, o.control?.options.page ?? null, o.messages.notFound));
 
   return {
     app,

@@ -8,7 +8,7 @@ export { eventData, isStreamEnd, isStreamStart, liveChange, parseChat, parseChat
 export { safeText, streamerText, asUsername, usernameShaped, hasLink, ViewerInput, chatSafe } from "./runtime/safety/safe-text";
 export { Cooldowns, WindowLimiter, systemClock, type Clock } from "./runtime/safety/limits";
 export { type StreamSession } from "./runtime/streams";
-export { builtInSettings, hexColor, resolveSettings, settingsError, type SettingDef, type SettingsSchema, type SettingsValues } from "./runtime/settings";
+export { builtInSettings, DEFAULT_SETTING_ERRORS, hexColor, resolveSettings, settingsError, type SettingDef, type SettingErrorMessages, type SettingsSchema, type SettingsValues } from "./runtime/settings";
 export { createLogger, type Logger, type LogFields, type LogSink } from "./telemetry/log";
 export { Outbox, type MessageKind, type Outgoing } from "./runtime/outbox";
 export { action, BUILTIN_ACTIONS, supportCode, type ActionCtx, type ActionDef, type ActionInfo, type Actor, type ControlResult, type ControlView, type SettingField } from "./runtime/control";
