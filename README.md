@@ -3,8 +3,7 @@
 An unofficial SDK for building [Joystick.tv](https://joystick.tv) chat bots with [Bun](https://bun.sh). It is not made
 or endorsed by Joystick.
 
-**Status: early (0.x).** The API will still change between minor versions, and the changelog says how. It is published
-to GitHub Packages ([Installing](#installing)).
+**Status: early (0.x).** The API will still change between minor versions.
 
 ## What it does
 
