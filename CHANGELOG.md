@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3
+
+- MIT licence.
+
 ## 0.1.2
 
 - A `color` setting type: a colour picker on the control page, stored as `#rrggbb` in lower case. A value that isn't
