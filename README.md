@@ -80,7 +80,6 @@ The bot reads its settings from the environment:
 | `HOST` | Address to listen on: an address, or `localhost`, which means `127.0.0.1` (default: every interface). With the test routes on it is this machine only (`127.0.0.1` or `::1`), so they can't be reached through a container's published port |
 | `DB_PATH` | The SQLite file (default `<slug>.sqlite`) |
 | `MAX_REQUEST_BODY_BYTES` | Largest request body the web server reads, for every route including your own (default 65536) |
-| `GATEWAY_CONNECTIONS` | `per-install` (default): one gateway connection per installed channel. `single`: one connection for the whole bot, as Joystick's docs describe. See "Connections" below before turning it on |
 | `SEND_INTERVAL_MS`, `SEND_QUEUE_MAX` | Pacing of outgoing chat per channel (default one message per 2000 ms, 5 command replies waiting) |
 | `API_REQUESTS_PER_MINUTE` | Web requests allowed per visitor (default 240) |
 | `LOG_LEVEL` | The lowest level logged: `debug`, `info` (default), `warn` or `error`. `debug` adds a line for each routine success: every event received (its field names and value types, never values), tip handled, command run, message sent ([docs/telemetry.md](docs/telemetry.md#logs)) |
@@ -105,20 +104,11 @@ picked up again at the next start, and chat that was waiting to go out is sent t
 
 ## Connections
 
-Joystick's docs say one gateway connection serves a whole application: every channel's events arrive on it, and
-actions name the channel they are for. By default the SDK does not rely on that. It opens one connection per installed
-channel, each with that channel's own token, and each handles and answers only its own channel. That is how bots built
-on it have run in production, and Joystick does deliver every channel's events to every connection, so with many
-installs each event arrives many times and is dropped all but once.
-
-`GATEWAY_CONNECTIONS=single` uses one connection for the whole bot. One install's token carries it; every install's
-tokens are still kept fresh, and REST calls still use each channel's own token. If the carrying install is removed, or
-Joystick refuses its token, another install takes over.
-
-Before using `single` in production, check two things on a test application, because Joystick's docs say them and this
-SDK's tests only prove them against a stand-in: that chat sent for one channel over a connection opened with another
-channel's token is really delivered, and that a channel installed while the connection is open gets its events without
-a reconnect. Events arriving for every channel on one connection has been seen on the live service.
+A bot holds one connection to Joystick's gateway, however many channels install it, as Joystick's docs require ("One
+connection serves your whole application"). Every channel's events arrive on it, and every message and action names the
+channel it is for. One install's token opens it; every install's tokens are still kept fresh, and REST calls (whispers,
+stream status, moderation) use each channel's own token. If the install carrying the connection is removed, or Joystick
+refuses its token, another install takes over.
 
 ## Installing
 

@@ -31,7 +31,7 @@ its own module:
 | `handlers` | runs the bot's own code: spans, timing, errors | `handler.*` |
 | `send` | what the bot says: queued, held back until a transaction commits, sent, or not sent | `send.*` |
 | `outbox` | each channel's paced queue and its journal | `outbox.*` |
-| `installs` | the Joystick connections, one per install | `install.*` |
+| `installs` | the bot's one Joystick connection, and every install's tokens | `install.*` |
 | `live` | whether each channel is live | `live.*` |
 | `cleanup` | the hourly clean-up | `cleanup.*` |
 | `config`, `definition` | the bot's settings and definition, checked at start | `config.*` |

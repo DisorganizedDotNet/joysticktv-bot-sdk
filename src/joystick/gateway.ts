@@ -73,7 +73,8 @@ export type GatewayOptions = {
   onRefresh?: (result: "ok" | "revoked" | "failed") => void;
   /**
    * False: keep the install's tokens fresh but open no connection until `openSocket` is called (another install's
-   * connection is carrying the bot's events). Default true.
+   * connection is carrying the bot's events). Default true. Joystick's docs allow one connection per application: with
+   * several installs, open the socket on one of them only (as `createBot` does).
    */
   socket?: boolean;
   /**

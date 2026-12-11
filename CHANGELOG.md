@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+
+- **One connection to Joystick per bot, always.** Joystick's docs say one gateway connection serves a whole
+  application; the SDK opened one per installed channel by default. Now every bot holds exactly one: every channel's
+  events arrive on it and every channel's chat goes out over it, one install's token opens it, every install's tokens
+  stay fresh, REST calls still use each channel's own token, and another install takes over if the carrying one is
+  removed or refused. `GATEWAY_CONNECTIONS` and `config.gatewayConnections` are gone (there is nothing to choose), and so
+  is `ownsEvent` from the runtime. An install whose token doesn't name its channel can't have its events told apart
+  and is reported (`install.events_lost`).
+
 ## 0.2.7
 
 - **The runtime is one module per part of the bot**, and each module logs under one name: `events`, `tips`, `chat`,
