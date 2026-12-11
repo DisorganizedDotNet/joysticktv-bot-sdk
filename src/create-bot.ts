@@ -157,7 +157,11 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
     liveNow: (channelId) => live.now(channelId),
     streams: { current: (channelId) => streams.current(channelId), forActivity: (channelId) => streams.forActivity(channelId) },
     presence: {
-      here: (channelId) => store.presence.here(channelId, clock.now(), tuning.presenceStaleMs).filter((p) => !rt.isStreamer(channelId, p.username)),
+      here: (channelId) => {
+        // The owner's name is looked up once, not once per viewer.
+        const owner = store.channels.find(channelId)?.streamerName?.trim().toLowerCase();
+        return store.presence.here(channelId, clock.now(), tuning.presenceStaleMs).filter((p) => p.username.trim().toLowerCase() !== owner);
+      },
       of: (channelId, username) => store.presence.of(channelId, username, clock.now(), tuning.presenceStaleMs),
     },
     isStreamer: (channelId, username) => {
