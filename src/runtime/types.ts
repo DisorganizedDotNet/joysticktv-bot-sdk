@@ -117,6 +117,8 @@ export type ControlConfig<S extends SettingsSchema> = {
 export type Sender = (channelId: string, msg: { kind: MessageKind; text: string; to?: string }) => void;
 
 /** Someone in a channel's stream (see `rt.presence`). */
+/** A tip taken in but not handled yet (see `rt.tipsWaiting`): `receivedAt` is when Joystick's event arrived. */
+export type WaitingTip = { username: string; amount: number; receivedAt: number; test?: true };
 export type PresentViewer = { username: string; since: number; lastSeenAt: number };
 
 export type Runtime<S extends SettingsSchema> = {
@@ -152,6 +154,13 @@ export type Runtime<S extends SettingsSchema> = {
   isInstalled(channelId: string): boolean;
   /** Every channel the bot is installed in right now. */
   installedChannels(): string[];
+  /**
+   * Tips Joystick sent for the channel that the bot hasn't finished handling yet, oldest first: one waiting a few
+   * seconds for the tipper's `!tip` chat line (`typedTipMessages`), or one whose handler failed and waits for its retry.
+   * One given up on isn't here (it will never count). A bot with a deadline ("pay by ...") checks this before treating a
+   * payment as missed, so a tip that came in time but isn't counted yet is never taken for a late one.
+   */
+  tipsWaiting(channelId: string): WaitingTip[];
   /**
    * Whether Joystick says the channel is live: its stream start and end events, and its stream status
    * (`GET /me/stream`) checked every minute. null while unknown (just started, or Joystick didn't answer). A channel's

@@ -217,3 +217,41 @@ test("no username, chat text or tip message reaches the logs", () => {
   expect(all).not.toContain("SecretViewer");
   expect(all).not.toContain("my-private-words");
 });
+
+test("tipsWaiting: a tip waiting for its !tip line, or for a retry, is listed until it's handled; one given up on isn't", () => {
+  let fail = true;
+  const got: string[] = [];
+  const t = testBot((opts: BotOptions) =>
+    createBot(
+      {
+        info: { name: "Typed", slug: "typed-waiting", emoji: "⌨️", operatorName: "Test", contactEmail: "" },
+        scopes: [],
+        ...minimalCommands,
+        typedTipMessages: true,
+        onTip: (_ctx, tip) => {
+          if (fail) throw new Error("not yet");
+          got.push(tip.username);
+        },
+      },
+      { ...opts, logSink: () => {} },
+    ),
+  );
+  const at = t.clock.now();
+  t.bot.handleEvent({ v: 2, type: "tipped", id: "w1", channel_id: t.CHANNEL, data: { who: "Bob", how_much: 50, tip_menu_item: null, is_test: false } });
+  // Waiting for Bob's !tip line.
+  expect(t.bot.rt.tipsWaiting(t.CHANNEL)).toEqual([{ username: "Bob", amount: 50, receivedAt: at }]);
+  expect(t.bot.rt.tipsWaiting("elsewhere")).toEqual([]);
+  t.chat("Bob", "!tip 50 hi");
+  // Its handler failed: waiting for the retry.
+  expect(t.bot.rt.tipsWaiting(t.CHANNEL)).toEqual([{ username: "Bob", amount: 50, receivedAt: at }]);
+  fail = false;
+  t.advance(DEFAULT_TUNING.tipRetryMs[0]! / 1000);
+  t.bot.retryPending();
+  expect(got).toEqual(["Bob"]);
+  expect(t.bot.rt.tipsWaiting(t.CHANNEL)).toEqual([]);
+  // Given up on: never counted, so not waiting either.
+  fail = true;
+  t.bot.handleEvent({ v: 2, type: "tipped", id: "w2", channel_id: t.CHANNEL, data: { who: "Kat", how_much: 5, tip_menu_item: "x", is_test: false } });
+  t.bot.db.$client.run(`update pending_events set next_attempt_at = ${Number.MAX_SAFE_INTEGER} where id = 'w2'`);
+  expect(t.bot.rt.tipsWaiting(t.CHANNEL)).toEqual([]);
+});

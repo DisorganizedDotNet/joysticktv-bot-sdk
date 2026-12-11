@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.0
+
+- `rt.tipsWaiting(channelId)`: tips taken in but not handled yet (waiting for the tipper's `!tip` line, or for a retry),
+  so a bot with a payment deadline needn't read the SDK's pending-event rows and their payloads itself.
+
 ## 0.7.0
 
 - `rt.installedChannels()`: every channel the bot is installed in, so a bot needn't read the install table itself.

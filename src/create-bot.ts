@@ -155,6 +155,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
     uninstall: (channelId) => installs.uninstall(channelId),
     whisper: (channelId, username, text) => send.whisper(channelId, username, text),
     isInstalled: (channelId) => !!store.installs.byChannel(channelId),
+    tipsWaiting: (channelId) => tips.waiting(channelId),
     installedChannels: () => [...new Set(store.installs.all().flatMap((i) => (i.channelId ? [i.channelId] : [])))],
     liveNow: (channelId) => live.now(channelId),
     streams: { current: (channelId) => streams.current(channelId), forActivity: (channelId) => streams.forActivity(channelId) },
