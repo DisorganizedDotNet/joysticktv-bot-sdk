@@ -106,6 +106,8 @@ export function createControl<S extends SettingsSchema>(deps: {
   messages: Messages["control"];
   /** How a refused setting is worded (the bot's `messages.settings.errors`). */
   settingErrors?: Messages["settings"]["errors"];
+  /** The bot was paused or resumed in a channel (only when that changed). */
+  onPaused?(channelId: string, paused: boolean): void;
 }) {
   const m = deps.messages;
   const own = deps.actions ?? {};
@@ -226,9 +228,12 @@ export function createControl<S extends SettingsSchema>(deps: {
           return { ok: true, message: m.saved, data: view(channelId) };
         }
         case "pause":
-        case "resume":
+        case "resume": {
+          const was = !!deps.store.channels.find(channelId)?.paused;
           deps.store.channels.setPaused(channelId, id === "pause");
+          if (was !== (id === "pause")) deps.onPaused?.(channelId, id === "pause");
           return { ok: true, message: id === "pause" ? m.paused : m.resumed, data: view(channelId) };
+        }
         case "block":
         case "unblock": {
           const raw = rawArgs.username;

@@ -1,6 +1,6 @@
 {
   "name": "@disorganizeddotnet/joysticktv-bot-sdk",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Unofficial SDK for building Joystick.tv chat bots with Bun: OAuth installs, the gateway connection, commands, settings, spam protection and a streamer control API.",
   "license": "MIT",
   "repository": {
@@ -36,6 +36,11 @@
       "bun": "./src/telemetry/index.ts",
       "types": "./dist/telemetry/index.d.ts",
       "default": "./dist/telemetry/index.js"
+    },
+    "./otel": {
+      "bun": "./src/telemetry/otel.ts",
+      "types": "./dist/telemetry/otel.d.ts",
+      "default": "./dist/telemetry/otel.js"
     },
     "./types": {
       "bun": "./src/types.ts",

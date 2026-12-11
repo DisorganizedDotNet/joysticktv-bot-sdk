@@ -24,8 +24,8 @@ SDK does the rest:
 - **Streams.** Knows whether each channel is live (Joystick's start and end events, and its stream status every
   minute) and keeps its streams, numbered from 1, in the database: `rt.streams.current(channelId)`, with
   `onStreamStart` and `onStreamEnd` once per stream. A restart mid-stream carries on in the same stream, and a start
-  or end the bot missed is caught up from the stream status. `rt.isStreamer(channelId, username)` tells the channel's
-  owner.
+  or end the bot missed is caught up from the stream status. `rt.isStreamer(channelId, username)` and
+  `rt.streamerName(channelId)` tell the channel's owner.
 - **Commands.** Matches messages to your commands (any trigger: `!points`, `!points board`, `?q`), checks who may run
   each (the channel's owner is whoever Joystick names as its streamer, never just someone with a streamer badge),
   parses typed arguments, and calls your handler. The commands are all yours; help and the overlay and control links
@@ -151,6 +151,7 @@ through OpenFeature: the SDK records, and your application decides where it goes
 | `@disorganizeddotnet/joysticktv-bot-sdk/schema` | the SDK's tables, for your own queries |
 | `@disorganizeddotnet/joysticktv-bot-sdk/testing` | the test harness |
 | `@disorganizeddotnet/joysticktv-bot-sdk/telemetry` | `withSpan`, the logger, flag and error types |
+| `@disorganizeddotnet/joysticktv-bot-sdk/otel` | `startTelemetry`: sends traces and metrics to any OTLP endpoint set in the standard variables |
 | `@disorganizeddotnet/joysticktv-bot-sdk/commands`, `/settings`, `/types` | plain data a bot's web pages can import |
 | `@disorganizeddotnet/joysticktv-bot-sdk/control-client` | a typed client for the control API, for a page or a program such as a Discord bot |
 | `@disorganizeddotnet/joysticktv-bot-sdk/site/…` | optional Astro pages for a bot's site: front page, control page, installed, terms and privacy ([docs/site.md](docs/site.md)) |

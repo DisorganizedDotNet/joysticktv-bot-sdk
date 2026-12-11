@@ -3,7 +3,7 @@
 // tools, such as the bundler that builds a bot's web pages; the declarations are what every consumer type-checks against.
 import { cpSync, rmSync } from "node:fs";
 
-const ENTRIES = ["index", "types", "joystick/index", "storage/schema", "testing/index", "telemetry/index", "runtime/commands", "runtime/settings", "web/control-client", "web/static", "web/cloudfront"];
+const ENTRIES = ["index", "types", "joystick/index", "storage/schema", "testing/index", "telemetry/index", "telemetry/otel", "runtime/commands", "runtime/settings", "web/control-client", "web/static", "web/cloudfront"];
 
 rmSync("dist", { recursive: true, force: true });
 const built = await Bun.build({
