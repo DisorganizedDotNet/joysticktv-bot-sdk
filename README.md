@@ -104,11 +104,15 @@ picked up again at the next start, and chat that was waiting to go out is sent t
 
 ## Connections
 
-A bot holds one connection to Joystick's gateway, however many channels install it, as Joystick's docs require ("One
-connection serves your whole application"). Every channel's events arrive on it, and every message and action names the
-channel it is for. One install's token opens it; every install's tokens are still kept fresh, and REST calls (whispers,
-stream status, moderation) use each channel's own token. If the install carrying the connection is removed, or Joystick
-refuses its token, another install takes over.
+A bot holds one connection to Joystick's gateway, however many channels install it, as Joystick's docs describe ("One
+connection serves your whole application"). Every channel's events arrive on it. One install's token opens it; every
+install's tokens are kept fresh, and if the install carrying the connection is removed, or Joystick refuses its token,
+another install takes over.
+
+What the bot says goes out through the REST API with each channel's own token (`/chat/messages`, `/chat/whispers`),
+not over the connection: Joystick takes an action on a connection only for the channel whose token opened it ("channel_id
+must be the channel this token was installed on", seen on the live service). Gateway actions with no REST endpoint
+(`moderation.unmute`) therefore work only in that one channel, and return false in the others.
 
 ## Installing
 

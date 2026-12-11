@@ -12,6 +12,32 @@ import type { Sender } from "./types";
 export type Send = ReturnType<typeof createSend>;
 
 /**
+ * Posts a queued message in its channel through Joystick's REST API, with that channel's own token: chat to
+ * `/chat/messages`, a whisper to `/chat/whispers`. Joystick refuses an action on the bot's one gateway connection for
+ * any channel but the one its token was installed on ("channel_id must be the channel this token was installed on"), so
+ * the connection only brings events in, and every channel's chat goes out this way. A message Joystick refuses or that
+ * fails is said as lost: it is not sent again (chat is at most once).
+ */
+export function restChat(api: () => JoystickApi, logger: Logger) {
+  const log = sdkLog(logger, "send");
+  // How Joystick says it posted chat (its `send_mode`, undocumented): said once per value, so it can be learned.
+  const modes = new Set<string>();
+  return (channelId: string, msg: Outgoing) => {
+    const whisper = msg.kind === "whisper" && !!msg.to;
+    const fields = { channel: channelId, kind: msg.kind };
+    void api()<{ sent?: unknown; send_mode?: unknown } | null>(channelId, "POST", whisper ? "/chat/whispers" : "/chat/messages", whisper ? { username: msg.to, text: msg.text } : { text: msg.text }).then(
+      (answer) => {
+        if (answer?.sent === false) return void log.warn("message_lost", "Joystick didn't post a message", { ...fields, reason: "refused" });
+        const mode = typeof answer?.send_mode === "string" ? answer.send_mode.slice(0, 40) : undefined;
+        if (mode && !modes.has(mode) && modes.size < 10) (modes.add(mode), log.info("mode_received", `Joystick posted chat with send_mode "${mode}"`, { ...fields, send_mode: mode }));
+      },
+      // Never the text or the recipient: a whisper can hold a control-page secret.
+      (e) => log.warn("message_lost", "a message couldn't be sent", { ...fields, reason: "failed", detail: e instanceof Error ? e.message.slice(0, 200) : "error" }),
+    );
+  };
+}
+
+/**
  * What happens to a message after it is queued, said under `send.*` by whoever owns the queues: sent (at debug), or
  * left unsent: lost when it waited too long for the connection, dropped when too many of its kind were waiting. Never
  * the text or the recipient: a whisper can hold a control-page secret.

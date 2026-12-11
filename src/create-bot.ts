@@ -17,7 +17,7 @@ import { createInstalls } from "./runtime/installs";
 import { createLinks, WHISPER_SCOPE } from "./runtime/links";
 import { createLive } from "./runtime/live";
 import { resolveMessages } from "./runtime/messages";
-import { createSend, sendLog } from "./runtime/send";
+import { createSend, restChat, sendLog } from "./runtime/send";
 import { Cooldowns, systemClock, type Clock } from "./runtime/safety/limits";
 import { chatSafe } from "./runtime/safety/safe-text";
 import { resolveSettings, type SettingsSchema, type SettingsValues } from "./runtime/settings";
@@ -98,6 +98,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
     tag: def.info.slug,
     tuning,
     onEvent: (ev) => events.handleEvent(ev),
+    post: restChat(() => rt.joystickApi, log),
     onClosed: (channelId) => live.forget(channelId),
     onGone: uninstalled,
     // A running bot learns a new install's status at once, without waiting for the next round of checks.

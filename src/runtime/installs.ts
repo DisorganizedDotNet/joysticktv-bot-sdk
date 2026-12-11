@@ -2,7 +2,8 @@
 // install's token for REST calls, and removing an install when the streamer takes the bot away.
 //
 // One connection serves the whole bot, as Joystick's docs require ("One connection serves your whole application"):
-// every channel's events arrive on it, and every action names the channel it is for.
+// every channel's events arrive on it. Joystick takes an action on it only for the channel whose token opened it, so
+// each channel's chat goes out through the REST API with that channel's own token (`post`), not over the connection.
 import { JoystickApiError } from "../joystick/http";
 import { Gateway } from "../joystick/gateway";
 import { tokenScope, type OAuth } from "../joystick/oauth";
@@ -23,6 +24,8 @@ export type InstallsOptions = {
   tag: string;
   /** An event for one of the bot's channels, from the bot's connection. */
   onEvent(ev: any): void;
+  /** Posts a queued message in its channel, with that channel's own token (the REST API: see `restChat`). */
+  post(channelId: string, msg: Outgoing): void;
   /** A channel's connection is gone (what was known about it, such as being live, no longer holds). */
   onClosed(channelId: string): void;
   /** No install is left for the channel: its tokens are already deleted. */
@@ -37,12 +40,6 @@ export type InstallsOptions = {
   /** The bot's timings and limits. */
   tuning: Tuning;
 };
-
-/** A queued message as the gateway action that sends it. */
-const asAction = (channelId: string, msg: Outgoing) =>
-  msg.kind === "whisper" && msg.to
-    ? { action: "send_whisper", username: msg.to, text: msg.text, channel_id: channelId }
-    : { action: "send_message", text: msg.text, channel_id: channelId };
 
 export function createInstalls(o: InstallsOptions) {
   const { store, oauth, config, log, metrics } = o;
@@ -65,8 +62,8 @@ export function createInstalls(o: InstallsOptions) {
   const journal: Journal = { add: (channelId, msg, at) => store.outgoing.add(channelId, msg, at), take: (row, channelId, msg, at) => store.outgoing.take(row, channelId, msg, at) };
 
   // Every install has a Gateway, which keeps its tokens fresh, but only one of them, the carrier, holds a socket: the
-  // bot's one connection. Every channel's events arrive on it and every channel's chat goes out over it. If the
-  // carrier's install goes away, or Joystick refuses its token, another install takes over.
+  // bot's one connection. Every channel's events arrive on it. If the carrier's install goes away, or Joystick refuses
+  // its token, another install takes over.
   let carrier: Gateway | undefined;
   let handovers = 0;
   let handoverTimer: ReturnType<typeof setTimeout> | undefined;
@@ -241,11 +238,11 @@ export function createInstalls(o: InstallsOptions) {
     });
     gateways.set(install.id, gw);
     installOf.set(gw, install.id);
-    const box = new Outbox((channelId, msg) => carrier?.action(asAction(channelId, msg)) ?? false, config.sendIntervalMs, config.sendQueueMax, log.child({ install: install.id }), (reason, count, channelId) => (metrics.dropped(reason, count), o.onUnsent?.(channelId, reason, count)), {
+    // Chat goes out through the REST API with the channel's own token, so it doesn't wait for the connection.
+    const box = new Outbox((channelId, msg) => (byChannel.has(channelId) ? (o.post(channelId, msg), true) : false), config.sendIntervalMs, config.sendQueueMax, log.child({ install: install.id }), (reason, count, channelId) => (metrics.dropped(reason, count), o.onUnsent?.(channelId, reason, count)), {
       ...(o.onSent ? { onSent: o.onSent } : {}),
       journal,
       journalPause,
-      ready: () => !!carrier?.connected,
       maxWaitMs: o.tuning.outboxMaxWaitMs,
       maxTipsWaiting: o.tuning.outboxMaxTipsWaiting,
       journalBusyMs: o.tuning.outboxJournalBusyMs,
@@ -295,9 +292,12 @@ export function createInstalls(o: InstallsOptions) {
       outboxes.get(gw)?.enqueue(channelId, msg, recorded);
       return true;
     },
-    /** Sends a gateway action for the channel now. False when it couldn't be sent. */
+    /**
+     * Sends a gateway action for the channel now (one with no REST endpoint, such as `unmute_user`). Joystick takes an
+     * action on the connection only for the channel whose token opened it, so for any other channel this is false.
+     */
     action: (channelId: string, data: Record<string, unknown>) => {
-      return (byChannel.has(channelId) && carrier?.action(data)) || false;
+      return (!!carrier && byChannel.get(channelId) === carrier && carrier.action(data)) || false;
     },
     /** Ends the install at Joystick, then removes it here. False if the channel has none. */
     async uninstall(channelId: string) {
