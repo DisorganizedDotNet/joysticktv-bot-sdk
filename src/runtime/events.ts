@@ -12,9 +12,9 @@ import type { StreamSession } from "./streams";
 import type { Tips } from "./tips";
 import type { BotDefinition, Runtime } from "./types";
 
-export type Dispatch = ReturnType<typeof createDispatch>;
+export type Events = ReturnType<typeof createEvents>;
 
-export function createDispatch<S extends SettingsSchema>(o: {
+export function createEvents<S extends SettingsSchema>(o: {
   def: BotDefinition<S, any>;
   rt: Runtime<S>;
   log: Logger;

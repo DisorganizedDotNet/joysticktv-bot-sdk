@@ -347,7 +347,7 @@ export class Gateway {
     if (written === false) {
       // The store holds some other refresh token than the one this gateway replaced. After a reinstall that is right
       // (this gateway was stopped and the newer tokens must stay). Otherwise something else changed the row.
-      if (!this.stopped) this.log.error("token_save_refused", "the stored tokens are not the ones this connection last saved: the refreshed tokens were NOT stored");
+      if (!this.stopped) this.log.error("token_save_held", "the stored tokens are not the ones this connection last saved: the refreshed tokens were NOT stored");
       return;
     }
     this.stored = tokens.refreshToken;
@@ -415,7 +415,7 @@ export class Gateway {
           this.accessAskedAt = Date.now();
           this.refreshRetryAt = Date.now() + this.t.refreshRetryMaxMs;
           if (!this.heldSaid)
-            this.log.warn("token_refresh_refused", "an earlier token refresh got no answer and Joystick doesn't confirm the refresh token is unused: it is not presented again while the access token still works", {
+            this.log.warn("token_refresh_held", "an earlier token refresh got no answer and Joystick doesn't confirm the refresh token is unused: it is not presented again while the access token still works", {
               access_token_expires_in_s: Math.round((this.install.expiresAt - Date.now()) / 1000),
             });
           this.heldSaid = true;

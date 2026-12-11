@@ -5,6 +5,7 @@ import { Gateway, STALE_MS, type GatewayInstall } from "../../src/joystick/gatew
 import type { OAuth } from "../../src/joystick/oauth";
 import { createLogger, errorFields, fieldValue, formatLine, MAX_FRAMES, MAX_VALUE, type LogLevel } from "../../src/telemetry/log";
 import { Outbox } from "../../src/runtime/outbox";
+import { sendLog } from "../../src/runtime/send";
 import { testBot } from "../../src/testing/test-bot";
 
 
@@ -143,14 +144,15 @@ test("a message for a channel without a gateway is logged by kind, never by text
   const bot = makeBot({ logSink: sink, config: { dbPath: ":memory:", publicUrl: "https://bot.test" } });
   bot.rt.say("ch9", "a private control link", "whisper", "SomeMod");
   const f = parse(lines.at(-1)!.line);
-  expect(f).toMatchObject({ level: "warn", event: "send.message_dropped", channel: "ch9", kind: "whisper" });
+  expect(f).toMatchObject({ level: "warn", event: "send.message_lost", channel: "ch9", kind: "whisper", reason: "no_connection" });
   expect(lines.at(-1)!.line).not.toContain("private");
   expect(lines.at(-1)!.line).not.toContain("SomeMod");
 });
 
-test("the outbox logs stale drops as a count through its logger", async () => {
+test("a message that waited too long is said as lost, by count, never by text", async () => {
   const { lines, sink } = capture();
-  const box = new Outbox(() => false, 10, 5, createLogger("echo", {}, sink));
+  const said = sendLog(createLogger("echo", {}, sink));
+  const box = new Outbox(() => false, 10, 5, undefined, (reason, count, channelId) => said.unsent(channelId, reason, count));
   const realNow = Date.now;
   let now = realNow();
   Date.now = () => now;
@@ -163,7 +165,7 @@ test("the outbox logs stale drops as a count through its logger", async () => {
     box.clear();
   }
   const f = parse(lines[0]!.line);
-  expect(f).toMatchObject({ level: "warn", event: "outbox.message_dropped", channel: "c", count: "1" });
+  expect(f).toMatchObject({ level: "warn", event: "send.message_lost", channel: "c", count: "1", reason: "stale" });
   expect(lines[0]!.line).not.toContain("secret");
 });
 

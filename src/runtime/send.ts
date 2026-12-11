@@ -5,13 +5,32 @@ import type { Database } from "bun:sqlite";
 import type { Store } from "../storage/store";
 import { sdkLog, type Logger } from "../telemetry/log";
 import { WHISPER_SCOPE } from "./links";
-import { recordOutgoing, type Outgoing } from "./outbox";
+import { recordOutgoing, type DropReason, type MessageKind, type Outgoing } from "./outbox";
 import { chatSafe } from "./safety/safe-text";
 import type { Sender } from "./types";
 
-export type OutgoingChat = ReturnType<typeof createOutgoing>;
+export type Send = ReturnType<typeof createSend>;
 
-export function createOutgoing(o: {
+/**
+ * What happens to a message after it is queued, said under `send.*` by whoever owns the queues: sent (at debug), or
+ * left unsent: lost when it waited too long for the connection, dropped when too many of its kind were waiting. Never
+ * the text or the recipient: a whisper can hold a control-page secret.
+ */
+export function sendLog(logger: Logger) {
+  const log = sdkLog(logger, "send");
+  return {
+    sent(channelId: string, kind: MessageKind) {
+      if (kind === "whisper") log.debug("whisper_sent", "whisper sent", { channel: channelId });
+      else log.debug("message_sent", "message sent", { channel: channelId, kind });
+    },
+    unsent(channelId: string, reason: DropReason, count: number) {
+      if (reason === "stale") log.warn("message_lost", "messages waited too long for the connection and were not sent", { channel: channelId, count, reason });
+      else log.debug("message_dropped", "too many messages were waiting: the oldest was not sent", { channel: channelId, count, reason });
+    },
+  };
+}
+
+export function createSend(o: {
   store: Store;
   /** The bot's database: chat queued inside one of its transactions waits for the commit. */
   db: { $client: Database };
@@ -31,7 +50,7 @@ export function createOutgoing(o: {
   const queue = (channelId: string, msg: Outgoing, recorded?: { row?: number; at: number }) => {
     if (o.send(channelId, msg, recorded)) return;
     // Never log the text: it can carry viewer names, viewer text or a control secret.
-    log.warn("message_dropped", "no gateway for channel; dropped a message", { channel: channelId, kind: msg.kind });
+    log.warn("message_lost", "the channel has no connection: a message was not sent", { channel: channelId, kind: msg.kind, reason: "no_connection" });
     if (recorded?.row !== undefined) {
       try {
         store.outgoing.take(recorded.row, channelId, msg, recorded.at);

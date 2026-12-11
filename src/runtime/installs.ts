@@ -8,7 +8,7 @@ import type { Install, Store } from "../storage/store";
 import { sdkLog, type Logger } from "../telemetry/log";
 import type { Metrics } from "../telemetry/metrics";
 import type { BotConfig } from "./config";
-import { Outbox, type Journal, type JournalPause, type Outgoing } from "./outbox";
+import { Outbox, type DropReason, type Journal, type JournalPause, type MessageKind, type Outgoing } from "./outbox";
 
 export type InstallsOptions = {
   store: Store;
@@ -26,6 +26,9 @@ export type InstallsOptions = {
   onGone(channelId: string): void;
   /** A connection for a known channel was just started. */
   onStarted?(channelId: string): void;
+  /** A queued message went out, or left its queue unsent (for the bot's send log). */
+  onSent?(channelId: string, kind: MessageKind): void;
+  onUnsent?(channelId: string, reason: DropReason, count: number): void;
   /** Joystick refused an action (already logged; for the heartbeat's count). */
   onRefused?(): void;
   /** The bot's timings and limits. */
@@ -252,7 +255,8 @@ export function createInstalls(o: InstallsOptions) {
     });
     gateways.set(install.id, gw);
     installOf.set(gw, install.id);
-    const box = new Outbox((channelId, msg) => via(gw)?.action(asAction(channelId, msg)) ?? false, config.sendIntervalMs, config.sendQueueMax, log.child({ install: install.id }), metrics.dropped, {
+    const box = new Outbox((channelId, msg) => via(gw)?.action(asAction(channelId, msg)) ?? false, config.sendIntervalMs, config.sendQueueMax, log.child({ install: install.id }), (reason, count, channelId) => (metrics.dropped(reason, count), o.onUnsent?.(channelId, reason, count)), {
+      ...(o.onSent ? { onSent: o.onSent } : {}),
       journal,
       journalPause,
       ready: () => !!via(gw)?.connected,
@@ -262,7 +266,7 @@ export function createInstalls(o: InstallsOptions) {
       retryMs: o.tuning.outboxRetryMs,
     });
     outboxes.set(gw, box);
-    if (single && !install.channelId) say.warn("events_dropped", "this install's token doesn't name its channel: with one connection for the whole bot, its events can't be told apart and are not handled", { install: install.id });
+    if (single && !install.channelId) say.warn("events_lost", "this install's token doesn't name its channel: with one connection for the whole bot, its events can't be told apart and are not handled", { install: install.id });
     if (install.channelId) {
       const channelId = install.channelId;
       // What was waiting to go out when the bot last stopped (or when this channel's connection was replaced).

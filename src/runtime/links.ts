@@ -31,7 +31,7 @@ export function createLinks<S extends SettingsSchema>(o: {
   controlLink?(channelId: string): string | null;
 }) {
   const { def, rt, cooldowns } = o;
-  const log = sdkLog(o.log, "control");
+  const log = sdkLog(o.log, "link");
   const m = o.messages;
   const t = o.tuning;
 
@@ -43,26 +43,26 @@ export function createLinks<S extends SettingsSchema>(o: {
     const ch = chat.channelId;
     const fields = { channel: ch, link: what };
     const hint = () => isPublic(chat) && rt.say(ch, elsewhere, "command", undefined, { evenIfPaused: true });
-    if (!hasWhisper(rt, ch)) return log.warn("link_refused", "no whisper permission: said where to find the link instead", fields), void hint();
+    if (!hasWhisper(rt, ch)) return log.info("held", "no whisper permission: said where to find the link instead", fields), void hint();
     rt.whisper(ch, chat.username, text).then(
       (ok) =>
         void (ok
-          ? log.info("link_sent", "link whispered", fields)
-          : (log.warn("link_refused", "Joystick refused the whisper: said where to find the link instead", fields), hint())),
+          ? log.info("sent", "link whispered", fields)
+          : (log.warn("refused", "Joystick refused the whisper: said where to find the link instead", fields), hint())),
       // Never logged: the text can hold a secret.
-      () => void (log.warn("link_failed", "whisper failed: said where to find the link instead", fields), hint()),
+      () => void (log.warn("failed", "whisper failed: said where to find the link instead", fields), hint()),
     );
   }
 
   function sendControlLink(chat: Chat) {
     const ch = chat.channelId;
     const link = o.controlLink?.(ch) ?? null;
-    if (!link) return log.info("link_refused", "control link asked for, but web control is off", { channel: ch });
+    if (!link) return log.info("held", "control link asked for, but web control is off", { channel: ch });
     // The link gives everything the streamer can do, so mods only get it if the streamer allows it.
     const allowed =
       chat.roles.streamer ||
       (chat.roles.mod && !rt.store.blocks.has(ch, chat.username) && (rt.settingsFor(ch) as Record<string, unknown>).modsGetControlLink === true);
-    if (!allowed) return log.info("link_refused", "control link refused", { channel: ch });
+    if (!allowed) return log.info("held", "control link not sent: the asker may not have it", { channel: ch });
     if (cooldowns.hit(`${ch}:control-link:${chat.username.toLowerCase()}`, t.linkResendSeconds)) return;
     const name = def.info.name;
     whisperLink(chat, "control", m.controlLink({ name, url: link }), chat.roles.streamer ? m.controlLinkElsewhereStreamer({ name }) : m.controlLinkElsewhereMod({ name }));

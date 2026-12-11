@@ -2,13 +2,27 @@
 
 ## 0.2.7
 
-- **The runtime is one module per part of the bot**, and each module logs under one name: `dispatch` (every event),
-  `tips`, `chat`, `links`, `handlers`, `outgoing`, `outbox`, `installs`, `live`, `cleanup`, `config` and `definition`
-  (CONTRIBUTING.md). `createBot` only puts them together and starts and stops them. A test fails if a file logs under
+- **The runtime is one module per part of the bot**, and each module logs under one name: `events`, `tips`, `chat`,
+  `links`, `handlers`, `send`, `outbox`, `installs`, `live`, `cleanup`, `config` and `definition` (CONTRIBUTING.md). `createBot` only puts them together and starts and stops them. A test fails if a file logs under
   two names. Events, commands, tips and settings reach a bot as before.
-- **Names that moved with their code:** `send.message_sent` and `send.whisper_sent` are `outbox.message_sent` and
-  `outbox.whisper_sent`; `gateway.connection_changed` is `install.connection_changed`; `event.handler_misconfigured`
-  is `tip.handler_misconfigured`. `config.test_routes_enabled` is said when the bot starts.
+- **Each log word means one thing** (`LOG_WORDS`, docs/telemetry.md): `refused` is Joystick saying no, the new `held`
+  is the bot choosing not to, `dropped` is on purpose, `lost` is by accident. Names that changed:
+
+| Was | Now |
+|---|---|
+| `control.link_sent` | `link.sent` |
+| `control.link_refused` | `link.held` (web control off, the asker may not have it, no whisper permission), `link.refused` (Joystick refused the whisper) |
+| `control.link_failed` | `link.failed` |
+| `send.message_dropped` (no connection) | `send.message_lost` (`reason: "no_connection"`) |
+| `outbox.message_dropped` (waited too long) | `send.message_lost` (`reason: "stale"`) |
+| — | `send.message_dropped` (`debug`: too many waiting) |
+| `gateway.token_refresh_refused` | `gateway.token_refresh_held` |
+| `gateway.token_save_refused` | `gateway.token_save_held` |
+| `gateway.connection_changed` | `install.connection_changed` |
+| `install.events_dropped` | `install.events_lost` |
+| `event.handler_misconfigured` | `tip.handler_misconfigured` |
+
+  `config.test_routes_enabled` is said when the bot starts.
 - **`onTick`, `onUninstall` and `onShutdown` failures are handled like every other handler's:** counted in the
   heartbeat's `handler_errors` and the `bot.handler.errors` metric, and `onShutdown`'s is passed to `onError` too.
 - **Security:**

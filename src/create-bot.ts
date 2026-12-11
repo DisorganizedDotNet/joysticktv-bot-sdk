@@ -1,6 +1,6 @@
 // createBot: puts the pieces together and keeps them going. Each piece lives in its own module under runtime/ (and
-// logs under its own name): the Joystick connections (installs), live status (live), every event (dispatch), tips
-// (tips), chat and commands (chat), the bot's links (links), what it says (outgoing), its handlers (handlers), the
+// logs under its own name): the Joystick connections (installs), live status (live), every event (events), tips
+// (tips), chat and commands (chat), the bot's links (links), what it says (send), its handlers (handlers), the
 // hourly clean-up (cleanup); storage, and the web server (web/server). This file starts and stops them.
 import { createJoystickApi } from "./joystick/http";
 import { createOAuth, tokenChannel, type Fetch } from "./joystick/oauth";
@@ -11,13 +11,13 @@ import { createCleanup } from "./runtime/cleanup";
 import { checkConfig, listenAddress, loadConfig, reportConfig, type BotConfig } from "./runtime/config";
 import { createControl, type ControlCore } from "./runtime/control";
 import { checkDefinition, settingsSchema } from "./runtime/definition";
-import { createDispatch } from "./runtime/dispatch";
+import { createEvents } from "./runtime/events";
 import { createHandlers } from "./runtime/handlers";
 import { createInstalls } from "./runtime/installs";
 import { createLinks, WHISPER_SCOPE } from "./runtime/links";
 import { createLive } from "./runtime/live";
 import { resolveMessages } from "./runtime/messages";
-import { createOutgoing } from "./runtime/outgoing";
+import { createSend, sendLog } from "./runtime/send";
 import { Cooldowns, systemClock, type Clock } from "./runtime/safety/limits";
 import { chatSafe } from "./runtime/safety/safe-text";
 import { resolveSettings, type SettingsSchema, type SettingsValues } from "./runtime/settings";
@@ -82,12 +82,13 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
     tips.removeStored(channelId);
     // Nothing more will be heard from the channel: its stream (if one was on) ends here, so a reinstall starts afresh.
     const ended = streams.end(channelId);
-    if (ended.ended) dispatch.streamChange(channelId, ended);
+    if (ended.ended) events.streamChange(channelId, ended);
     const onUninstall = def.onUninstall;
     if (onUninstall) handlers.hook("onUninstall", () => onUninstall(channelId), channelId);
   }
 
   let running = false;
+  const sent = sendLog(log);
   const installs = createInstalls({
     store,
     oauth,
@@ -96,12 +97,14 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
     metrics,
     tag: def.info.slug,
     tuning,
-    onEvent: (ev) => dispatch.handleEvent(ev),
+    onEvent: (ev) => events.handleEvent(ev),
     onClosed: (channelId) => live.forget(channelId),
     onGone: uninstalled,
     // A running bot learns a new install's status at once, without waiting for the next round of checks.
     onStarted: (channelId) => void (running && live.check(channelId)),
     onRefused: () => stats.add("gateway_errors"),
+    onSent: sent.sent,
+    onUnsent: sent.unsent,
   });
 
   const live = createLive({
@@ -111,13 +114,13 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
     onChange: (channelId, now) => {
       if (!rt.isInstalled(channelId)) return;
       // Streams first, so the bot's onLiveStatus already sees the stream it caught up on.
-      dispatch.streamChange(channelId, now ? streams.start(channelId, "status") : streams.end(channelId));
-      dispatch.liveStatus(channelId, now);
+      events.streamChange(channelId, now ? streams.start(channelId, "status") : streams.end(channelId));
+      events.liveStatus(channelId, now);
     },
     onNotInstalled: (channelId) => installs.confirmUninstalled(channelId),
   });
 
-  const outgoing = createOutgoing({ store, db, log, send: installs.send, ...(opts.sender ? { sender: opts.sender } : {}), api: () => rt.joystickApi });
+  const send = createSend({ store, db, log, send: installs.send, ...(opts.sender ? { sender: opts.sender } : {}), api: () => rt.joystickApi });
 
   const rt: Runtime<S> = {
     info: def.info,
@@ -137,12 +140,12 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
     say(channelId, text, kind = "tip", to, opts) {
       // A paused bot stays quiet in chat; whispers (control links) and the control-link hint still go out.
       if (kind !== "whisper" && !opts?.evenIfPaused && store.channels.find(channelId)?.paused) return;
-      outgoing.sender(channelId, { kind, text: chatSafe(text), to, ...(opts?.important ? { important: true } : {}) });
+      send.sender(channelId, { kind, text: chatSafe(text), to, ...(opts?.important ? { important: true } : {}) });
     },
     joystickApi: createJoystickApi({ fetch: fetchImpl, token: installs.token, timeoutMs: tuning.restTimeoutMs, baseUrl: config.joystickApiUrl, onCall: (c) => metrics.rest(c.method, c.route, c.status, c.seconds) }),
     joystick: (channelId) => joystickClient(rt.joystickApi, channelId, (data) => installs.action(channelId, data)),
     uninstall: (channelId) => installs.uninstall(channelId),
-    whisper: (channelId, username, text) => outgoing.whisper(channelId, username, text),
+    whisper: (channelId, username, text) => send.whisper(channelId, username, text),
     isInstalled: (channelId) => !!store.installs.byChannel(channelId),
     liveNow: (channelId) => live.now(channelId),
     streams: { current: (channelId) => streams.current(channelId) },
@@ -180,7 +183,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
   });
 
   const cooldowns = new Cooldowns(clock);
-  const tips = createTips({ def, rt, log, metrics, onError, handlers, stats, tuning, atomic: outgoing.atomically });
+  const tips = createTips({ def, rt, log, metrics, onError, handlers, stats, tuning, atomic: send.atomically });
   const links = createLinks({ def, rt, log, messages, tuning, cooldowns, ...(def.control ? { controlLink: rt.control.link } : {}) });
   const chat = createChat({
     def,
@@ -195,7 +198,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
     cooldowns,
     ...(def.control ? { control: { core: control, ...(def.control.chat ? { chat: def.control.chat } : {}) } } : {}),
   });
-  const dispatch = createDispatch({
+  const events = createEvents({
     def,
     rt,
     log,
@@ -214,7 +217,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
       return rt.isInstalled(channelId) ? (now ? streams.start(channelId, "event") : streams.end(channelId)) : undefined;
     },
   });
-  const handleEvent = dispatch.handleEvent;
+  const handleEvent = events.handleEvent;
   metrics.observe({ installs: () => installs.size, connected: () => installs.connected, queued: () => installs.waiting });
 
   const { app, pruneVisitors } = createServer({

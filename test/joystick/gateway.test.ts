@@ -213,7 +213,7 @@ test("a failed store followed by another refresh still ends with the newest toke
   (gw as any).saveUnsaved();
   expect(store.installs.byChannel("ch")!.refreshToken).toBe("refresh-3"); // what Joystick now expects
   expect(logged("gateway.token_save_recovered")).toHaveLength(1);
-  expect(logged("gateway.token_save_refused")).toHaveLength(0);
+  expect(logged("gateway.token_save_held")).toHaveLength(0);
 
   await gw.token(true); // and the next refresh replaces refresh-3, not something older
   expect(store.installs.byChannel("ch")!.refreshToken).toBe("refresh-4");
@@ -352,7 +352,7 @@ test("Joystick not vouching for a refresh token is never by itself a reason to g
     // The access token still works: wait, present nothing (a spent refresh token would revoke the working one too).
     for (let i = 0; i < 5; i++) expect(await gw.token()).toBe("access-1");
     expect(refreshes).toBe(1);
-    expect(logged("gateway.token_refresh_refused")).toHaveLength(1);
+    expect(logged("gateway.token_refresh_held")).toHaveLength(1);
     expect(logged("gateway.refresh_token_refused")).toEqual([]);
     expect(revokedCalls()).toBe(0);
 
@@ -393,7 +393,7 @@ test("an error answer from introspection neither wedges an install nor counts as
     let back = later(REFRESH_RETRY_MS + 1000);
     try {
       expect(await gw.token()).toBe("access-1"); // held: the access token works
-      expect(logged("gateway.token_refresh_refused")).toHaveLength(1);
+      expect(logged("gateway.token_refresh_held")).toHaveLength(1);
       accessAlive = false;
       back();
       back = later(REFRESH_RETRY_MAX_MS + REFRESH_RETRY_MS + 2000);

@@ -342,7 +342,7 @@ test("a REST call made before the bot starts doesn't leave its gateway holding t
     expect(presented).toEqual(["refresh-1"]); // presented once, not again by the gateway
     expect(bot.rt.store.installs.byChannel("ch1")!.refreshToken).toBe("refresh-2");
     expect(FakeSocket.all.at(-1)!.url).toContain(encodeURIComponent(jwt("ch1") + "2")); // connected with the new token
-    expect(lines.filter((l) => l.event === "gateway.token_save_refused")).toEqual([]);
+    expect(lines.filter((l) => l.event === "gateway.token_save_held")).toEqual([]);
   } finally {
     bot.stop();
     globalThis.WebSocket = RealSocket;
