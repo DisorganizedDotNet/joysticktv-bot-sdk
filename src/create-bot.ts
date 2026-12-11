@@ -80,11 +80,12 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
     // Tips that were still waiting for their handler go with the channel: the handler would run for a channel the
     // bot no longer has, and the rows name viewers.
     store.outgoing.removeChannel(channelId); // chat still waiting to go out to it
-    store.presence.removeChannel(channelId); // who was watching: not kept for a channel the bot left
     tips.removeStored(channelId);
     // Nothing more will be heard from the channel: its stream (if one was on) ends here, so a reinstall starts afresh.
+    // Before presence goes, so onStreamEnd still sees who was watching.
     const ended = streams.end(channelId);
     if (ended.ended) events.streamChange(channelId, ended);
+    store.presence.removeChannel(channelId); // who was watching: not kept for a channel the bot left
     const onUninstall = def.onUninstall;
     if (onUninstall) handlers.hook("onUninstall", () => onUninstall(channelId), channelId);
   }
