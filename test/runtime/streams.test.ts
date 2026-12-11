@@ -72,6 +72,38 @@ test("a start event long after the open stream began means its end was missed: t
   expect(log).toEqual(["start #1 current=#1", "end #1 at=true", "start #2 current=#2"]);
 });
 
+test("a start soon after the end resumes that stream (a dropped connection): same number, started again", () => {
+  const log: string[] = [];
+  const t = testBot(makeTracker(log));
+  t.install();
+  t.bot.handleEvent(event("started", "e1"));
+  t.advance(3600);
+  t.bot.handleEvent(event("ended", "e2"));
+  t.advance(5 * 60);
+  t.bot.handleEvent(event("started", "e3")); // back within the grace: the same stream
+  expect(t.bot.rt.streams.current(t.CHANNEL)).toMatchObject({ number: 1, endedAt: null });
+  t.advance(3600);
+  t.bot.handleEvent(event("ended", "e4"));
+  // A missed start: status says live after its lag, still within the grace.
+  t.advance(12 * 60);
+  t.bot.applyLiveStatus(t.CHANNEL, false);
+  t.bot.applyLiveStatus(t.CHANNEL, true);
+  expect(t.bot.rt.streams.current(t.CHANNEL)).toMatchObject({ number: 1, endedAt: null });
+  t.bot.handleEvent(event("ended", "e5"));
+  t.advance(16 * 60);
+  t.bot.handleEvent(event("started", "e6")); // past the grace: a new stream
+  expect(t.bot.rt.streams.current(t.CHANNEL)?.number).toBe(2);
+  expect(log.filter((l) => !l.startsWith("status"))).toEqual([
+    "start #1 current=#1",
+    "end #1 at=true",
+    "start #1 current=#1",
+    "end #1 at=true",
+    "start #1 current=#1",
+    "end #1 at=true",
+    "start #2 current=#2",
+  ]);
+});
+
 const dir = mkdtempSync(join(tmpdir(), "sdk-streams-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 

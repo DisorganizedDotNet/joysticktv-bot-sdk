@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- A start within `tuning.streamGraceMs` (15 minutes) of a stream's end resumes that stream: same number, no longer
+  ended, and `onStreamStart` is called again with that number (after its `onStreamEnd`). Before, a dropped connection
+  or an OBS restart began a new stream, so per-stream counts, limits and streaks counted one broadcast twice. A bot
+  that keeps per-stream state should compare numbers to tell a resumed stream from a new one.
+
 ## 0.5.1
 
 - `rt.presence.here(channel)` reads the channel's row once to leave out its owner, not once per viewer (a busy

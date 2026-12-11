@@ -23,8 +23,9 @@ SDK does the rest:
   own chat line so `tip.message` has it ([docs/migrations.md](docs/migrations.md)).
 - **Streams.** Knows whether each channel is live (Joystick's start and end events, and its stream status every
   minute) and keeps its streams, numbered from 1, in the database: `rt.streams.current(channelId)`, with
-  `onStreamStart` and `onStreamEnd` once per stream. A restart mid-stream carries on in the same stream, and a start
-  or end the bot missed is caught up from the stream status. `rt.isStreamer(channelId, username)` and
+  `onStreamStart` and `onStreamEnd` once per stream. A bot restarting mid-stream carries on in the same stream, a
+  stream that comes back within 15 minutes of its end (a dropped connection) is resumed under the same number, and a
+  start or end the bot missed is caught up from the stream status. `rt.isStreamer(channelId, username)` and
   `rt.streamerName(channelId)` tell the channel's owner.
 - **Presence.** Who is in each channel's stream right now and since when (`rt.presence`), kept across restarts, with
   stale presence (no leave event ever came) dropped after 12 hours.
