@@ -258,7 +258,7 @@ test("an action Joystick refuses is logged and counted, whether the error frame 
   ws.emit({ identifier: "{}", message: { error: "user not found" } });
   ws.emit({ identifier: "{}", message: { v: 2, type: "followed", id: "f", channel_id: "ch1", data: { who: "kat" } } });
   gw.stop();
-  expect(logged("gateway.error").map((l) => l.detail)).toEqual(["missing permission chat:moderate", "user not found"]);
+  expect(logged("gateway.action_refused").map((l) => l.detail)).toEqual(["missing permission chat:moderate", "user not found"]);
   expect(errors()).toBe(2);
   expect(events).toHaveLength(1);
 });

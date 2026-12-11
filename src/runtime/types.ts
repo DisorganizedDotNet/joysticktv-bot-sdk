@@ -165,7 +165,7 @@ export type Runtime<S extends SettingsSchema> = {
    */
   isStreamer(channelId: string, username: string): boolean;
   /**
-   * This bot's log: one JSON line each, `rt.log.info("song.queued", "song queued", { channel, position })`.
+   * This bot's log: one JSON line each, `rt.log.info("song.queued", "song queued", { channel, position })`. Levels: `debug` (routine), `info`, `warn`, `error`; `LOG_LEVEL` picks the lowest written.
    * Shapes, counts and ids only: never a username, chat or tip text, token or control secret.
    */
   log: Logger;
@@ -260,7 +260,7 @@ export type BotDefinition<S extends SettingsSchema, C extends Commands = Command
   /**
    * How many more times `onTip` may be run for a tip after a run that failed or never finished: 5 by default (after 2
    * seconds, 10 seconds, 1 minute, 5 minutes and 15 minutes), at most 5. Set 0 for a handler that must never be run
-   * twice for one tip: a tip whose only run fails is then reported (`tip.abandoned`) and kept, not retried.
+   * twice for one tip: a tip whose only run fails is then reported (`tip.handling_failed`) and kept, not retried.
    */
   tipRetries?: number;
   /**

@@ -1,4 +1,4 @@
-import type { Logger } from "../telemetry/log";
+import { sdkLog, type Logger, type SdkLog } from "../telemetry/log";
 
 export type MessageKind = "tip" | "command" | "whisper";
 /** `important`: never dropped when too many announcements are waiting (e.g. "Goal reached!"). */
@@ -74,16 +74,25 @@ export class Outbox {
     private onDropped?: (reason: "stale" | "too_many_commands" | "too_many_tips", count: number) => void,
     private o: OutboxOptions = {},
   ) {
+    this.out = log && sdkLog(log, "outbox");
+    this.sent = log && sdkLog(log, "send");
     this.pause = o.journalPause ?? { until: 0 };
   }
 
+  private out?: SdkLog;
+  private sent?: SdkLog;
   private pause: JournalPause;
   /** Rows of messages that were dropped while the journal couldn't be touched: deleted as soon as it can be. */
   private leftBehind: { row: number; channelId: string; msg: Outgoing; at: number }[] = [];
   /** The journal just failed: leave it alone for a while, and say so the first time. */
+  /** The journal took a write: if it was failing, say once that it works again. */
+  private journalOk() {
+    if (this.pause.down) this.out?.info("journal_recovered", "outgoing chat is being recorded again");
+    this.pause.down = false;
+  }
   private journalFailed(channelId: string, e: unknown) {
     this.pause.until = Date.now() + (this.o.journalBusyMs ?? JOURNAL_BUSY_MS);
-    if (!this.pause.down) this.log?.warn("outbox.journal_failed", "outgoing chat couldn't be recorded or read back: until the database answers again it waits in memory only, and is lost if the bot stops before it is sent", { channel: channelId }, e);
+    if (!this.pause.down) this.out?.warn("journal_failed", "outgoing chat couldn't be recorded or read back: until the database answers again it waits in memory only, and is lost if the bot stops before it is sent", { channel: channelId }, e);
     this.pause.down = true;
   }
   private leftTimer?: ReturnType<typeof setTimeout>;
@@ -100,7 +109,7 @@ export class Outbox {
       const l = this.leftBehind[0]!;
       try {
         this.o.journal?.take(l.row, l.channelId, l.msg, l.at);
-        this.pause.down = false;
+        this.journalOk();
         this.leftBehind.shift();
       } catch (e) {
         this.journalFailed(l.channelId, e);
@@ -116,7 +125,7 @@ export class Outbox {
     if (Date.now() < this.pause.until) return undefined;
     try {
       const row = this.o.journal.add(channelId, msg, at);
-      this.pause.down = false;
+      this.journalOk();
       return row;
     } catch (e) {
       this.journalFailed(channelId, e);
@@ -132,7 +141,7 @@ export class Outbox {
     if (Date.now() < this.pause.until) return this.leaveBehind(later);
     try {
       this.o.journal?.take(item.row, channelId, item.msg, item.at);
-      this.pause.down = false;
+      this.journalOk();
     } catch (e) {
       this.journalFailed(channelId, e);
       this.leaveBehind(later);
@@ -211,8 +220,8 @@ export class Outbox {
         this.onDropped?.("stale", stale);
         const fields = { channel: channelId, count: stale };
         const msg = "dropped messages that waited too long for the gateway";
-        if (this.log) this.log.warn("outbox.dropped_stale", msg, fields);
-        else console.warn(JSON.stringify({ level: "warn", event: "outbox.dropped_stale", ...fields, msg }));
+        if (this.out) this.out.warn("message_dropped", msg, fields);
+        else console.warn(JSON.stringify({ level: "warn", event: "outbox.message_dropped", ...fields, msg }));
       }
       const item = q[0];
       if (!item) return;
@@ -225,7 +234,7 @@ export class Outbox {
         let mine: boolean;
         try {
           mine = this.o.journal!.take(item.row, channelId, item.msg, item.at);
-          this.pause.down = false;
+          this.journalOk();
         } catch (e) {
           this.journalFailed(channelId, e);
           return this.pump(channelId, true); // the database is busy: try again later
@@ -243,6 +252,8 @@ export class Outbox {
         return this.pump(channelId, true);
       }
       this.lastSent.set(channelId, Date.now());
+      // Never the text or the recipient: a whisper can hold a control-page secret.
+      this.sent?.debug(item.msg.kind === "whisper" ? "whisper_sent" : "message_sent", "sent", { channel: channelId, kind: item.msg.kind });
       this.pump(channelId);
     }, wait);
     this.timers.set(channelId, timer);

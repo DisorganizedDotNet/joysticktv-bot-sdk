@@ -55,7 +55,7 @@ A tip is written to `pending_events` before your `onTip` runs and removed when i
   sent or a value changed only in memory. `tip.attempt` is 1 on the first run and higher on a later one, so a handler
   can skip what must not be repeated. `tip.receivedAt` says when the tip arrived.
 - **A tip whose handler fails** is run again after 2 seconds, 10 seconds, 1 minute, 5 minutes and 15 minutes. After
-  that the SDK logs `tip.abandoned` with the event id and amount, calls `onError`, and keeps the row for 30 days.
+  that the SDK logs `tip.handling_failed` with the event id and amount, calls `onError`, and keeps the row for 30 days.
   `tipRetries: 0` on the bot definition is for a handler that must never run twice for one tip. A run is counted
   before it starts, so the price of "never twice" is that a tip whose only run may have started and then never
   reported back (the process stopped at that moment) is given up on, not run again: it is logged and kept, not
@@ -71,5 +71,5 @@ A tip is written to `pending_events` before your `onTip` runs and removed when i
 - **Several copies of a bot on one database** (during an overlapping restart, or by mistake) each take different tips:
   a tip is run by one of them at a time.
 - **A tip taken in just before the process stopped** is run when it starts again. If the database can't store a tip
-  when it arrives, the tip is held in memory, logged with its id and amount (`tip.intake_failed`), and stored a second
+  when it arrives, the tip is held in memory, logged with its id and amount (`tip.store_retrying`), and stored a second
   later; that one case does not survive a restart.

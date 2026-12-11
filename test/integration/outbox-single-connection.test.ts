@@ -72,7 +72,7 @@ function world() {
         },
       },
       {
-        config: { port: joystick.freePort(), host: "127.0.0.1", dbPath: path, publicUrl: "http://127.0.0.1", clientId: "id", clientSecret: "secret", sendIntervalMs: 50, logRawTips: false, ...config },
+        config: { port: joystick.freePort(), host: "127.0.0.1", dbPath: path, publicUrl: "http://127.0.0.1", clientId: "id", clientSecret: "secret", sendIntervalMs: 50, ...config },
         fetch: (u: string, init?: RequestInit) => (state.blockToken && String(init?.body ?? "").includes(state.blockToken) ? Promise.resolve(new Response("busy", { status: 503 })) : joystick.fetch(u, init)),
         logSink: (_level, line) => {
           const entry = JSON.parse(line);
@@ -148,7 +148,7 @@ test("what a tip's handler says is saved with what it counted: a failed run leav
   expect(await until(() => w.joystick.subscribed("chA") === 1)).toBe(true);
   w.failNextTip();
   w.tip("chA", "f1", 77);
-  expect(await until(() => w.logs.some((l) => l.event === "tip.retry_scheduled"))).toBe(true);
+  expect(await until(() => w.logs.some((l) => l.event === "tip.retrying"))).toBe(true);
   expect(w.rows("SELECT count(*) AS n FROM outgoing_messages")[0].n).toBe(0); // rolled back with the rest
   expect(w.said("chA")).toEqual([]);
   expect(await until(() => w.counted.length === 1, 8000)).toBe(true);
@@ -286,7 +286,7 @@ test("single connection: one socket serves every install; each channel's events 
   await a.bot.rt.joystickApi("chC", "GET", "/me/stream");
   expect(w.joystick.rest.at(-1)!.auth).toBe(`Bearer ${w.joystick.installs.get("chC")!.access}`);
   a.bot.heartbeat();
-  expect(w.logs.filter((l) => l.event === "bot.heartbeat").at(-1)).toMatchObject({ installs: 3, connected: 3 });
+  expect(w.logs.filter((l) => l.event === "bot.reported").at(-1)).toMatchObject({ installs: 3, connected: 3 });
 });
 
 test("single connection: when the streamer whose install carries the connection removes the bot, another install takes over", async () => {
@@ -308,7 +308,7 @@ test("single connection: when the streamer whose install carries the connection 
   expect(await until(() => w.said(others[0]!).length === 1 && w.said(others[1]!).length === 1)).toBe(true);
   await Bun.sleep(200);
   expect(w.said(carrierChannel)).toEqual([]);
-  expect(w.logs.some((l) => l.event === "gateway.carrier")).toBe(true);
+  expect(w.logs.some((l) => l.event === "gateway.connection_changed")).toBe(true);
 });
 
 test("single connection: when Joystick refuses the carrying install's token and no new one can be had, another install takes over and nothing is removed", async () => {
@@ -377,7 +377,7 @@ test("single connection: the heartbeat says nobody is connected while the one co
   const a = w.bot({ gatewayConnections: "single" });
   for (const ch of ["chA", "chB"]) await w.install(a, ch);
   expect(await until(() => [...w.joystick.sockets].filter((s) => s.data.subscribed).length === 1)).toBe(true);
-  const beat = () => (a.bot.heartbeat(), w.logs.filter((l) => l.event === "bot.heartbeat").at(-1));
+  const beat = () => (a.bot.heartbeat(), w.logs.filter((l) => l.event === "bot.reported").at(-1));
   expect(await until(() => beat().connected === 2)).toBe(true); // the bot has heard the subscription was confirmed
   expect(beat()).toMatchObject({ installs: 2, connected: 2 });
   for (const i of w.joystick.installs.values()) i.active = false; // Joystick turns everyone away for now

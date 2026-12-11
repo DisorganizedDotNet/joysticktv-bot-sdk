@@ -1,3 +1,5 @@
+import { parseLogLevel } from "../telemetry/log";
+
 const env = Bun.env;
 
 export const num = (v: string | undefined, fallback: number) => {
@@ -35,7 +37,10 @@ export function loadConfig(defaults: { dbPath: string }) {
     // bot whose own routes take uploads raises it.
     maxRequestBodyBytes: num(env.MAX_REQUEST_BODY_BYTES, 64 * 1024),
     enableTestRoutes: env.ENABLE_TEST_ROUTES === "true",
-    // Logs the first few raw tip events after each start (set LOG_RAW_TIPS=false to silence).
+    // The lowest level the bot logs: debug, info (the default), warn or error. debug adds a line for each routine
+    // success: every event received (with its fields' names and types), tip handled, message and whisper sent.
+    logLevel: parseLogLevel(env.LOG_LEVEL),
+    /** @deprecated No effect: every event is logged at `debug` as `event.received` (set LOG_LEVEL=debug). */
     logRawTips: env.LOG_RAW_TIPS !== "false",
   };
 }

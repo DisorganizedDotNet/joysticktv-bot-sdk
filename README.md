@@ -81,7 +81,7 @@ The bot reads its settings from the environment:
 | `GATEWAY_CONNECTIONS` | `per-install` (default): one gateway connection per installed channel. `single`: one connection for the whole bot, as Joystick's docs describe. See "Connections" below before turning it on |
 | `SEND_INTERVAL_MS`, `SEND_QUEUE_MAX` | Pacing of outgoing chat per channel (default one message per 2000 ms, 5 command replies waiting) |
 | `API_REQUESTS_PER_MINUTE` | Web requests allowed per visitor (default 240) |
-| `LOG_RAW_TIPS` | `false` stops the bot logging the shape (field names and value types, never values) of the first few events of each type after a start |
+| `LOG_LEVEL` | The lowest level logged: `debug`, `info` (default), `warn` or `error`. `debug` adds a line for each routine success: every event received (its field names and value types, never values), tip handled, command run, message sent ([docs/telemetry.md](docs/telemetry.md#logs)) |
 | `ENABLE_TEST_ROUTES` | `true` adds routes that fake tips and chat. The server then answers this machine only, and it is refused unless `PUBLIC_URL` is a local address |
 | `JOYSTICK_API_URL`, `JOYSTICK_AUTHORIZE_URL`, `JOYSTICK_GATEWAY_URL`, `INSTALL_PATH`, `CALLBACK_PATH`, `INSTALLED_PAGE`, `HEALTH_PATH` | Joystick's addresses and the bot's own install and health paths ([docs/tuning.md](docs/tuning.md)) |
 

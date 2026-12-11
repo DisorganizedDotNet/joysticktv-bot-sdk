@@ -10,7 +10,16 @@
  * Privacy: log shapes, counts and ids only. Never a username, chat text, tip message, token or control
  * secret, in a field or in `msg`. Error messages are logged, so never put viewer text in a thrown error's message.
  *
- * `info` goes to stdout; `warn` and `error` go to stderr.
+ * Levels: `debug` is routine success, one line each (an event received, a tip handled, a message sent); `info` is a
+ * rare success that changes state (an install added, a stream gone live, the bot started) or a recovery; `warn` is
+ * something off that was handled or will be retried; `error` is a failure. A logger writes its level and above:
+ * `LOG_LEVEL` sets the bot's, `info` by default.
+ *
+ * Names: the SDK's own lines are named `group.thing_word` (see `sdkLog`): the group is a part of the SDK, the thing
+ * is optional, and the word is one of `LOG_WORDS`, so `*.failed` finds every failure. A bot's own lines (`rt.log`)
+ * may use any name.
+ *
+ * `debug` and `info` go to stdout; `warn` and `error` go to stderr.
  */
 
 import { traceIds } from "./tracing";
@@ -18,9 +27,17 @@ import { traceIds } from "./tracing";
 /** A field: a primitive, or a small JSON value (e.g. an event's shape), written as nested JSON. */
 export type LogValue = string | number | boolean | null | undefined | { [k: string]: unknown } | unknown[];
 export type LogFields = Record<string, LogValue>;
-export type LogLevel = "info" | "warn" | "error";
+export type LogLevel = "debug" | "info" | "warn" | "error";
+export const LOG_LEVELS: readonly LogLevel[] = ["debug", "info", "warn", "error"];
+const rank = (level: LogLevel) => LOG_LEVELS.indexOf(level);
+/** `LOG_LEVEL`'s value as a level; anything else is `fallback`. */
+export const parseLogLevel = (v: string | undefined, fallback: LogLevel = "info"): LogLevel => {
+  const l = v?.trim().toLowerCase();
+  return (LOG_LEVELS as readonly string[]).includes(l ?? "") ? (l as LogLevel) : fallback;
+};
 
 export type Logger = {
+  debug(event: string, msg: string, fields?: LogFields): void;
   info(event: string, msg: string, fields?: LogFields): void;
   warn(event: string, msg: string, fields?: LogFields, err?: unknown): void;
   error(event: string, msg: string, fields?: LogFields, err?: unknown): void;
@@ -88,9 +105,12 @@ export function formatLine(level: LogLevel, base: LogFields, event: string, msg:
   return safeJson(out);
 }
 
-export function createLogger(bot: string, base: LogFields = {}, sink: LogSink = consoleSink, limits: LogLimits = DEFAULT_LIMITS): Logger {
+/** A logger for `bot` that writes `level` and above (`info` by default). */
+export function createLogger(bot: string, base: LogFields = {}, sink: LogSink = consoleSink, limits: LogLimits = DEFAULT_LIMITS, level: LogLevel = "info"): Logger {
   const fixed: LogFields = { bot, ...base };
+  const lowest = rank(level);
   const write = (level: LogLevel, event: string, msg: string, fields?: LogFields, err?: unknown) => {
+    if (rank(level) < lowest) return;
     try {
       const ids = traceIds();
       const line = formatLine(level, fixed, event, msg, fields, err, limits);
@@ -102,9 +122,52 @@ export function createLogger(bot: string, base: LogFields = {}, sink: LogSink = 
     }
   };
   return {
+    debug: (event, msg, fields) => write("debug", event, msg, fields),
     info: (event, msg, fields) => write("info", event, msg, fields),
     warn: (event, msg, fields, err) => write("warn", event, msg, fields, err),
     error: (event, msg, fields, err) => write("error", event, msg, fields, err),
-    child: (fields) => createLogger(bot, { ...base, ...fields }, sink, limits),
+    child: (fields) => createLogger(bot, { ...base, ...fields }, sink, limits, level),
   };
+}
+
+/** The parts of the SDK that log: the first half of every SDK log name. */
+export const LOG_GROUPS = [
+  "bot", "chat", "cleanup", "cloudfront", "config", "control", "db", "event", "gateway", "handler", "install", "live",
+  "outbox", "send", "tip", "web",
+] as const;
+export type LogGroup = (typeof LOG_GROUPS)[number];
+
+/** What happened: the last word of every SDK log name. */
+export const LOG_WORDS = [
+  "added", "started", "stopping", "stopped", "reported", "connected", "disconnected", "received", "sent", "refreshed",
+  "removed", "restored", "changed", "enabled", "handled", "recovered", "refused", "dropped", "lost", "retrying", "timed_out",
+  "misconfigured", "failed",
+] as const;
+export type LogWord = (typeof LOG_WORDS)[number];
+
+/** The second half of an SDK log name: a word, or `thing_word` (`token_refreshed`). */
+export type LogName = LogWord | `${string}_${LogWord}`;
+
+/** The SDK's own log for one group: every line is named `group.name`, and a name must end in one of `LOG_WORDS`. */
+export type SdkLog = {
+  debug(name: LogName, msg: string, fields?: LogFields): void;
+  info(name: LogName, msg: string, fields?: LogFields): void;
+  warn(name: LogName, msg: string, fields?: LogFields, err?: unknown): void;
+  error(name: LogName, msg: string, fields?: LogFields, err?: unknown): void;
+};
+
+export function sdkLog(log: Logger, group: LogGroup): SdkLog {
+  return {
+    // A logger made before `debug` existed (a bot's own, passed in) may not have it: its lines are skipped, not a crash.
+    debug: (name, msg, fields) => log.debug?.(`${group}.${name}`, msg, fields),
+    info: (name, msg, fields) => log.info(`${group}.${name}`, msg, fields),
+    warn: (name, msg, fields, err) => log.warn(`${group}.${name}`, msg, fields, err),
+    error: (name, msg, fields, err) => log.error(`${group}.${name}`, msg, fields, err),
+  };
+}
+
+/** Every group's `SdkLog` over one logger: `logs.tip.warn("removed", …)` writes `tip.removed`. */
+export type SdkLogs = Record<LogGroup, SdkLog>;
+export function sdkLogs(log: Logger): SdkLogs {
+  return Object.fromEntries(LOG_GROUPS.map((g) => [g, sdkLog(log, g)])) as SdkLogs;
 }

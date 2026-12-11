@@ -60,7 +60,7 @@ test("errors keep their name, message, primitive own properties, cause and stack
   expect(frames.length).toBeLessThanOrEqual(MAX_FRAMES);
   expect(frames.every((l) => l.startsWith("at "))).toBe(true);
 
-  const line = formatLine("error", { bot: "b" }, "tick.failed", "tick failed", {}, e);
+  const line = formatLine("error", { bot: "b" }, "handler.failed", "tick failed", {}, e);
   expect(line).not.toContain("\n");
   expect(parse(line).stack).toBe(f.stack as string);
   expect(errorFields("plain").err).toBe("plain");
@@ -101,7 +101,7 @@ function makeBot(opts: BotOptions) {
 
 test("handler errors and the heartbeat are logged with counts and ids, never usernames, chat or tip text", () => {
   const { lines, sink } = capture();
-  const t = testBot((o) => makeBot({ ...o, logSink: sink }), { config: { logRawTips: true } });
+  const t = testBot((o) => makeBot({ ...o, logSink: sink }), { config: { logLevel: "debug" } });
   const SECRET_USER = "VerySecretViewer";
   const SECRET_TEXT = "my private words";
   t.chat(SECRET_USER, `!echo say ${SECRET_TEXT}`);
@@ -126,11 +126,11 @@ test("handler errors and the heartbeat are logged with counts and ids, never use
   expect(failed.f).toMatchObject({ bot: "echo", channel: t.CHANNEL, where: "command:boom", err: "Error: kaboom" });
   expect(failed.f.stack).toContain("at ");
 
-  const shapes = lines.map((l) => parse(l.line)).filter((f) => f.event === "event.shape");
+  const shapes = lines.map((l) => parse(l.line)).filter((f) => f.event === "event.received");
   expect(shapes.length).toBeGreaterThan(0);
   expect(shapes[0]!.shape).toContain("string(");
 
-  const beats = lines.map((l) => parse(l.line)).filter((f) => f.event === "bot.heartbeat");
+  const beats = lines.map((l) => parse(l.line)).filter((f) => f.event === "bot.reported");
   expect(beats).toHaveLength(2);
   expect(beats[0]).toMatchObject({ installs: "0", connected: "0", chats: "3", commands: "2", tips: "1", tips_dup: "1", presence: "1", stream_events: "1", unknown_events: "1", handler_errors: "1" });
   expect(Number(beats[0]!.rss_mb)).toBeGreaterThan(0);
@@ -140,10 +140,10 @@ test("handler errors and the heartbeat are logged with counts and ids, never use
 
 test("a message for a channel without a gateway is logged by kind, never by text", () => {
   const { lines, sink } = capture();
-  const bot = makeBot({ logSink: sink, config: { dbPath: ":memory:", publicUrl: "https://bot.test", logRawTips: false } });
+  const bot = makeBot({ logSink: sink, config: { dbPath: ":memory:", publicUrl: "https://bot.test" } });
   bot.rt.say("ch9", "a private control link", "whisper", "SomeMod");
   const f = parse(lines.at(-1)!.line);
-  expect(f).toMatchObject({ level: "warn", event: "send.dropped_no_gateway", channel: "ch9", kind: "whisper" });
+  expect(f).toMatchObject({ level: "warn", event: "send.message_dropped", channel: "ch9", kind: "whisper" });
   expect(lines.at(-1)!.line).not.toContain("private");
   expect(lines.at(-1)!.line).not.toContain("SomeMod");
 });
@@ -163,7 +163,7 @@ test("the outbox logs stale drops as a count through its logger", async () => {
     box.clear();
   }
   const f = parse(lines[0]!.line);
-  expect(f).toMatchObject({ level: "warn", event: "outbox.dropped_stale", channel: "c", count: "1" });
+  expect(f).toMatchObject({ level: "warn", event: "outbox.message_dropped", channel: "c", count: "1" });
   expect(lines[0]!.line).not.toContain("secret");
 });
 
@@ -221,7 +221,7 @@ test("the gateway logs connects and disconnects with its install id, close code 
 
   const fields: Record<string, string>[] = lines.map((l) => ({ ...parse(l.line), level: l.level }));
   expect(fields.find((f) => f.event === "gateway.connected")).toMatchObject({ level: "info", bot: "test-bot", install: "42" });
-  expect(fields.find((f) => f.event === "gateway.server_disconnect")).toMatchObject({ level: "warn", reason: "server_restart", reconnect: "true" });
+  expect(fields.find((f) => f.event === "gateway.disconnect_received")).toMatchObject({ level: "warn", reason: "server_restart", reconnect: "true" });
   const closed = fields.find((f) => f.event === "gateway.disconnected")!;
   expect(closed).toMatchObject({ level: "warn", install: "42", code: "1006", connected_s: "0", reconnect_ms: "1000" });
   expect(lines.map((l) => l.line).join("\n")).not.toContain("TOKEN-SHOULD-NOT-APPEAR");
@@ -276,7 +276,7 @@ test("a socket that goes quiet is dropped and replaced, even if it never closes 
     gw.stop();
   }
   const fields: Record<string, string>[] = lines.map((l) => ({ ...parse(l.line), level: l.level }));
-  expect(fields.filter((f) => f.event === "gateway.stale")).toEqual([
+  expect(fields.filter((f) => f.event === "gateway.connection_timed_out")).toEqual([
     expect.objectContaining({ level: "warn", install: "7", subscribed: "true" }),
   ]);
   expect(fields.find((f) => f.event === "gateway.disconnected")).toMatchObject({ level: "warn", code: "4001", reason: "stale", reconnect_ms: "1000" });

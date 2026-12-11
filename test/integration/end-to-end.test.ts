@@ -54,7 +54,7 @@ beforeAll(() => {
       onError: (e, c) => void seen.errors.push(`${c.where}: ${e}`),
     },
     {
-      config: { port, dbPath: DB, publicUrl: me, clientId: "id", clientSecret: "secret", sendIntervalMs: 50, logRawTips: false },
+      config: { port, dbPath: DB, publicUrl: me, clientId: "id", clientSecret: "secret", sendIntervalMs: 50 },
       fetch: joystick.fetch,
       logSink: (_level, line) => void logs.push(JSON.parse(line)),
     },

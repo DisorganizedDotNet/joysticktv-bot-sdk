@@ -83,7 +83,7 @@ export function keepCloudFrontRangesFresh(log: RangeLog, o: { everyMs?: number; 
   };
   const run = () =>
     void refreshCloudFrontRanges(o.fetch).then(
-      (count) => (log.info("cloudfront.ranges", "CloudFront's address list refreshed", { ranges: count }), again(everyMs)),
+      (count) => (log.info("cloudfront.ranges_refreshed", "CloudFront's address list refreshed", { ranges: count }), again(everyMs)),
       (e) => (log.warn("cloudfront.ranges_failed", "couldn't refresh CloudFront's address list: keeping the one in use", { ranges: inUse }, e), again(retryMs)),
     );
   run();

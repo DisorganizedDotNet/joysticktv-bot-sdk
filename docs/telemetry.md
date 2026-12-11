@@ -11,6 +11,32 @@ flags. It sends none of it anywhere itself:
 
 [`examples/with-otel`](../examples/with-otel) wires all of it up.
 
+## Logs
+
+One JSON object per line. `debug` and `info` go to stdout, `warn` and `error` to stderr.
+
+| Level | What it means |
+|---|---|
+| `debug` | A routine success, one line each: an event received (with its field names and value types), a tip handled, a command run, a handler finished, a message or whisper sent |
+| `info` | A rare success that changes state (an install added or started, a stream gone live, the bot started) or a recovery |
+| `warn` | Something off that was handled or will be retried |
+| `error` | A failure |
+
+`LOG_LEVEL` sets the lowest level written; `info` by default. In a test, `testBot(make, { config: { logLevel: "debug" } })`.
+
+Every line the SDK writes is named `group.thing_word`:
+
+- **group**: the part of the SDK: `bot`, `chat`, `cleanup`, `cloudfront`, `config`, `control`, `db`, `event`,
+  `gateway`, `handler`, `install`, `live`, `outbox`, `send`, `tip`, `web`.
+- **thing**: optional, when a group logs about more than one thing (`gateway.token_refreshed`).
+- **word**: what happened, always one of `added`, `started`, `stopping`, `stopped`, `reported`, `connected`,
+  `disconnected`, `received`, `sent`, `refreshed`, `removed`, `restored`, `changed`, `enabled`, `handled`, `recovered`,
+  `refused`, `dropped`, `lost`, `retrying`, `timed_out`, `misconfigured`, `failed`.
+
+So `*.failed` finds every failure, and a `*_recovered` line says once that something which was failing works again.
+The lists are exported as `LOG_GROUPS` and `LOG_WORDS` from `/telemetry`. A bot's own lines (`rt.log`) can use any
+name.
+
 ## Turning it on
 
 Set up OpenTelemetry **before** `createBot` runs: a meter created before a provider is set stays silent.
@@ -64,7 +90,7 @@ Every metric has a `bot` attribute (the bot's slug).
 `onError(err, { where, channelId })` on the bot definition is called with every error the SDK catches: a handler or
 command that threw, a failed tick, a failed web request. The error has already been logged and recorded on its trace.
 Send it to your error tracker there. The hook may be async. If it throws or its promise rejects, the bot carries on
-and says so in the log (`error_hook.failed`, at most once a minute).
+and says so in the log (`handler.failed` with `where: "onError"`, at most once a minute).
 
 ## Flags
 

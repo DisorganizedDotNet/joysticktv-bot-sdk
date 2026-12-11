@@ -152,7 +152,7 @@ test("an error hook that fails, by throwing or by a rejected promise, is reporte
     }, { ...o, logSink: (_l, line) => lines.push(JSON.parse(line)) }));
     t.chat("v", "!h"); t.advance(120); t.bot.resetCooldowns(); t.chat("v", "!h");
     await Bun.sleep(50);
-    console.log(JSON.stringify({ alive: true, reported: lines.filter((l) => l.event === "error_hook.failed").length }));
+    console.log(JSON.stringify({ alive: true, reported: lines.filter((l) => l.event === "handler.failed" && l.where === "onError").length }));
   `;
   const run = Bun.spawnSync(["bun", "-e", script], { stdout: "pipe", stderr: "pipe" });
   expect(run.exitCode).toBe(0);
@@ -250,7 +250,7 @@ test("an error hook that returns a rejecting promise-like, not a native Promise,
   await Bun.sleep(30);
   process.off("unhandledRejection", onUnhandled);
   expect(unhandled).toEqual([]);
-  expect(lines.filter((l) => l.event === "error_hook.failed")).toHaveLength(1);
+  expect(lines.filter((l) => l.event === "handler.failed" && l.where === "onError")).toHaveLength(1);
 });
 
 // ---------- found by the second review ----------
@@ -268,10 +268,10 @@ test("an existing database that other users can read is pointed out at start", a
   const lines: any[] = [];
   const open = () => createBot({ info: info("warn"), scopes: [], ...minimalCommands }, { config: { dbPath: path, publicUrl: "http://localhost" }, logSink: (_l, line) => void lines.push(JSON.parse(line)) });
   open().db.$client.close();
-  expect(lines.filter((l) => l.event === "db.permissions")).toEqual([]); // created private
+  expect(lines.filter((l) => l.event === "db.permissions_misconfigured")).toEqual([]); // created private
   chmodSync(path, 0o644);
   open().db.$client.close();
-  expect(lines.filter((l) => l.event === "db.permissions")[0]).toMatchObject({ level: "warn", mode: "644" });
+  expect(lines.filter((l) => l.event === "db.permissions_misconfigured")[0]).toMatchObject({ level: "warn", mode: "644" });
   for (const f of [path, `${path}-wal`, `${path}-shm`]) rmSync(f, { force: true });
 });
 
@@ -342,7 +342,7 @@ test("a REST call made before the bot starts doesn't leave its gateway holding t
     expect(presented).toEqual(["refresh-1"]); // presented once, not again by the gateway
     expect(bot.rt.store.installs.byChannel("ch1")!.refreshToken).toBe("refresh-2");
     expect(FakeSocket.all.at(-1)!.url).toContain(encodeURIComponent(jwt("ch1") + "2")); // connected with the new token
-    expect(lines.filter((l) => l.event === "gateway.token_store_mismatch")).toEqual([]);
+    expect(lines.filter((l) => l.event === "gateway.token_save_refused")).toEqual([]);
   } finally {
     bot.stop();
     globalThis.WebSocket = RealSocket;
@@ -409,7 +409,7 @@ test("HOST=localhost listens on 127.0.0.1, and the start line says where the bot
   try {
     bot.start();
     expect((await fetch(`http://127.0.0.1:${port}/health`)).status).toBe(200);
-    expect(lines.find((l) => l.event === "bot.listening")).toMatchObject({ host: "127.0.0.1", port });
+    expect(lines.find((l) => l.event === "bot.started")).toMatchObject({ host: "127.0.0.1", port });
   } finally {
     bot.stop();
   }
@@ -419,7 +419,7 @@ test("a clientIp that returns something other than text is pointed out, once", a
   const lines: any[] = [];
   const t = testBot((o: BotOptions) => createBot({ info: info("asyncip"), scopes: [], ...minimalCommands, clientIp: (async () => "203.0.113.9") as any }, { ...o, logSink: (_l, line) => void lines.push(JSON.parse(line)) }));
   for (let i = 0; i < 3; i++) expect((await t.bot.app.handle(new Request("http://localhost/api/control/nope"))).status).toBe(404);
-  expect(lines.filter((l) => l.event === "web.client_ip")).toHaveLength(1);
+  expect(lines.filter((l) => l.event === "web.client_ip_misconfigured")).toHaveLength(1);
 });
 
 test("a database readable by its group only is taken as intended: no warning", async () => {
@@ -430,7 +430,7 @@ test("a database readable by its group only is taken as intended: no warning", a
   open().db.$client.close();
   chmodSync(path, 0o640);
   open().db.$client.close();
-  expect(lines.filter((l) => l.event === "db.permissions")).toEqual([]);
+  expect(lines.filter((l) => l.event === "db.permissions_misconfigured")).toEqual([]);
   for (const f of [path, `${path}-wal`, `${path}-shm`]) rmSync(f, { force: true });
 });
 

@@ -1,7 +1,7 @@
 // Whether each channel is live. Joystick keeps a channel's chat room open while it's offline, so chat doesn't prove a
 // stream is on: Joystick's own start and end events and its stream status do. Unknown (null) until one of them says.
 import { JoystickApiError } from "../joystick/http";
-import type { Logger } from "../telemetry/log";
+import { sdkLogs, type Logger } from "../telemetry/log";
 
 export type LiveOptions = {
   log: Logger;
@@ -18,6 +18,7 @@ export type LiveOptions = {
 
 export function createLive(o: LiveOptions) {
   const { log } = o;
+  const logs = sdkLogs(log);
   /** What is known right now. A channel is missing while it's unknown (not asked yet, or Joystick didn't answer). */
   const live = new Map<string, boolean>();
   /**
@@ -28,13 +29,15 @@ export function createLive(o: LiveOptions) {
   /** When the last start or end event arrived, so an answer asked for before it can be told from one asked after. */
   const eventAt = new Map<string, number>();
   const checking = new Set<string>();
+  /** Channels whose last status check failed: the next one that works says so. */
+  const failing = new Set<string>();
 
   /** A stream-status answer from Joystick (or a test), asked for at `askedAt`. */
   function apply(channelId: string, now: boolean, askedAt = performance.now()) {
     // A start or end event that arrived after the question was asked is newer than this answer.
     if ((eventAt.get(channelId) ?? 0) > askedAt) return;
     const changed = heard.get(channelId) !== now;
-    if (changed) log.info("live.status", now ? "live" : "offline", { channel: channelId });
+    if (changed) logs.live.info("changed", now ? "live" : "offline", { channel: channelId });
     live.set(channelId, now);
     heard.set(channelId, now);
     if (changed) o.onChange(channelId, now);
@@ -50,20 +53,25 @@ export function createLive(o: LiveOptions) {
     const eventSince = () => (eventAt.get(channelId) ?? 0) > askedAt;
     try {
       const r = await o.ask(channelId);
-      if (typeof r?.live === "boolean") apply(channelId, r.live, askedAt);
+      if (typeof r?.live === "boolean") {
+        if (failing.delete(channelId)) logs.live.info("check_recovered", "stream status check works again", { channel: channelId });
+        apply(channelId, r.live, askedAt);
+      }
       else {
         if (!eventSince()) live.delete(channelId);
-        log.warn("live.check_failed", "stream status answer had no `live`", { channel: channelId });
+        failing.add(channelId);
+        logs.live.warn("check_failed", "stream status answer had no `live`", { channel: channelId });
       }
     } catch (e) {
       // Unknown, not guessed: bots fall back to their own judgment until Joystick answers again. Unless a start or end
       // event arrived while this was being asked: that is known, and newer.
       if (!eventSince()) live.delete(channelId);
-      log.warn("live.check_failed", "stream status check failed", { channel: channelId, detail: e instanceof Error ? e.message.slice(0, 200) : "error" });
+      failing.add(channelId);
+      logs.live.warn("check_failed", "stream status check failed", { channel: channelId, detail: e instanceof Error ? e.message.slice(0, 200) : "error" });
       try {
         if (e instanceof JoystickApiError && /not been installed/i.test(e.body)) await o.onNotInstalled(channelId);
       } catch (err) {
-        log.error("live.uninstall_check_failed", "couldn't follow up a 'not installed' answer", { channel: channelId }, err);
+        logs.live.error("uninstall_check_failed", "couldn't follow up a 'not installed' answer", { channel: channelId }, err);
       }
     } finally {
       checking.delete(channelId);
