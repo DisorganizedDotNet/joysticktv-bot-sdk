@@ -15,7 +15,7 @@ type Change = { started?: StreamSession; ended?: StreamSession };
  * start-like event). `statusLagMs`: for this long after an end event, Joystick's status saying "live" is taken as lag,
  * not a new stream (a start event always counts).
  */
-export function createStreams(store: Store, now: () => number, t: Pick<Tuning, "sameStreamMs" | "statusLagMs">) {
+export function createStreams(store: Store, now: () => number, t: Pick<Tuning, "sameStreamMs" | "statusLagMs" | "streamGraceMs">) {
   const shape = (r: { number: number; startedAt: number; endedAt: number | null }): StreamSession => ({
     number: r.number,
     startedAt: r.startedAt,
@@ -47,6 +47,12 @@ export function createStreams(store: Store, now: () => number, t: Pick<Tuning, "
     current(channelId: string): StreamSession | null {
       const r = store.streams.latest(channelId);
       return r ? shape(r) : null;
+    },
+    /** The stream on, or the last one if it ended within `streamGraceMs`; null otherwise. */
+    forActivity(channelId: string): StreamSession | null {
+      const r = store.streams.latest(channelId);
+      if (!r) return null;
+      return r.endedAt === null || now() - r.endedAt <= t.streamGraceMs ? shape(r) : null;
     },
   };
 }

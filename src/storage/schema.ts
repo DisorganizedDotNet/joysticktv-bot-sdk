@@ -101,11 +101,28 @@ export const blockedUsers = sqliteTable(
   (t) => [primaryKey({ columns: [t.channelId, t.userKey] })],
 );
 
+/**
+ * Who is in each channel's stream right now, by Joystick's enter and leave events: since when (`since`), and the last
+ * sign they gave (`lastSeenAt`: arriving, or chatting or tipping while here). A row whose last sign is older than
+ * `tuning.presenceStaleMs` no longer counts (a leave event Joystick never sent) and is cleared by the clean-up.
+ */
+export const viewerPresence = sqliteTable(
+  "viewer_presence",
+  {
+    channelId: text("channel_id").notNull(),
+    userKey: text("user_key").notNull(),
+    username: text("username").notNull(),
+    since: integer("since").notNull(),
+    lastSeenAt: integer("last_seen_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.channelId, t.userKey] })],
+);
+
 /** The SDK's own small facts that outlive a run, by key (e.g. `last_alive_at`: when the bot was last seen running). */
 export const sdkMeta = sqliteTable("sdk_meta", {
   key: text("key").primaryKey(),
   value: integer("value").notNull(),
 });
 
-export const sdkSchema = { installs, seenEvents, pendingEvents, outgoingMessages, channelSettings, blockedUsers, streamSessions, sdkMeta };
+export const sdkSchema = { installs, seenEvents, pendingEvents, outgoingMessages, channelSettings, blockedUsers, streamSessions, sdkMeta, viewerPresence };
 

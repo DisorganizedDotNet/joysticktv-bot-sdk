@@ -116,6 +116,9 @@ export type ControlConfig<S extends SettingsSchema> = {
 
 export type Sender = (channelId: string, msg: { kind: MessageKind; text: string; to?: string }) => void;
 
+/** Someone in a channel's stream (see `rt.presence`). */
+export type PresentViewer = { username: string; since: number; lastSeenAt: number };
+
 export type Runtime<S extends SettingsSchema> = {
   info: BotInfo;
   config: BotConfig;
@@ -158,7 +161,24 @@ export type Runtime<S extends SettingsSchema> = {
    * or the last one, or null before the first. Numbered from 1 per channel, for anything "per stream". Opened and
    * closed by Joystick's start and end events, and by its stream status for ones the bot didn't hear.
    */
-  streams: { current(channelId: string): StreamSession | null };
+  streams: {
+    current(channelId: string): StreamSession | null;
+    /**
+     * The stream that activity now (chat, a tip, someone arriving) belongs to: the one on, or the last one if it ended
+     * within `tuning.streamGraceMs` (goodbyes and messages in flight). null while the channel is offline.
+     */
+    forActivity(channelId: string): StreamSession | null;
+  };
+  /**
+   * Who is in the channel's stream right now, by Joystick's enter and leave events, kept across restarts: `since` when
+   * they arrived (presence carried over from before a stream started keeps its time), `lastSeenAt` their last sign
+   * (arriving, or chatting or tipping while here). Presence Joystick never ended with a leave event stops counting
+   * `tuning.presenceStaleMs` after the last sign. `here` leaves out the channel's owner (see `isStreamer`).
+   */
+  presence: {
+    here(channelId: string): PresentViewer[];
+    of(channelId: string, username: string): PresentViewer | null;
+  };
   /**
    * Whether this username is the channel's owner, as their chat messages name them (case doesn't matter). False until
    * the bot has seen chat in the channel.

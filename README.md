@@ -26,6 +26,8 @@ SDK does the rest:
   `onStreamStart` and `onStreamEnd` once per stream. A restart mid-stream carries on in the same stream, and a start
   or end the bot missed is caught up from the stream status. `rt.isStreamer(channelId, username)` and
   `rt.streamerName(channelId)` tell the channel's owner.
+- **Presence.** Who is in each channel's stream right now and since when (`rt.presence`), kept across restarts, with
+  stale presence (no leave event ever came) dropped after 12 hours.
 - **Commands.** Matches messages to your commands (any trigger: `!points`, `!points board`, `?q`), checks who may run
   each (the channel's owner is whoever Joystick names as its streamer, never just someone with a streamer badge),
   parses typed arguments, and calls your handler. The commands are all yours; help and the overlay and control links

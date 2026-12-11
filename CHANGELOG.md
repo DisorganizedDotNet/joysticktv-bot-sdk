@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0
+
+- **Presence: who is in each channel's stream right now** (`rt.presence.here(channel)`, `rt.presence.of(channel,
+  user)`), kept by the SDK from Joystick's enter and leave events across restarts: `since` when they arrived (a second
+  arrival keeps the first time), `lastSeenAt` their last sign (arriving, or chatting or tipping while here). Joystick
+  sends no leave for viewers still there when a stream ends, so presence with no sign for `tuning.presenceStaleMs`
+  (12 h) stops counting, and the clean-up clears it. `here` leaves out the channel's owner. `onPresence` gets `since`
+  too (for a leave, how long they had been here). Bots were each keeping their own. New SDK table `viewer_presence`
+  (migration 0005); a channel's presence goes when the bot is removed.
+- **`rt.streams.forActivity(channel)`**: the stream that chat or a tip now belongs to: the one on, or the last one if
+  it ended within `tuning.streamGraceMs` (15 min: goodbyes, messages in flight); null while offline.
+- Presence is written on a best-effort basis: a busy database never stops a tip being taken in or a command running.
+
 ## 0.4.2
 
 - **`rt.downtime()` is known from the moment the bot is created**, not only after `start()`: `from` when the last run was

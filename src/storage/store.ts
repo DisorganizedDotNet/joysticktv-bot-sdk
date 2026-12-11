@@ -1,6 +1,6 @@
-import { and, asc, desc, eq, isNotNull, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNotNull, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import type { SdkDb } from "./db";
-import { blockedUsers, channelSettings, installs, outgoingMessages, pendingEvents, sdkMeta, seenEvents, streamSessions } from "./schema";
+import { blockedUsers, channelSettings, installs, outgoingMessages, pendingEvents, sdkMeta, seenEvents, streamSessions, viewerPresence } from "./schema";
 
 export type Install = typeof installs.$inferSelect;
 export type Tokens = Pick<Install, "accessToken" | "refreshToken" | "expiresAt">;
@@ -319,6 +319,52 @@ export function createStore(db: SdkDb, clock: Clock, channelOf: (accessToken: st
         return secret;
       },
       all: () => db.select().from(channelSettings).where(isNotNull(channelSettings.channelId)).all(),
+    },
+
+    /** Who is in each channel's stream (see `viewerPresence`). `staleMs`: a last sign older than this no longer counts. */
+    presence: {
+      /** Someone arrived: present from now, or from when they arrived before if their presence hadn't gone stale. Returns since when. */
+      enter(channelId: string, username: string, at: number, staleMs: number): number {
+        const key = username.trim().toLowerCase();
+        const row = db.select().from(viewerPresence).where(and(eq(viewerPresence.channelId, channelId), eq(viewerPresence.userKey, key))).get();
+        const since = row && row.lastSeenAt > at - staleMs ? row.since : at;
+        db.insert(viewerPresence)
+          .values({ channelId, userKey: key, username, since, lastSeenAt: at })
+          .onConflictDoUpdate({ target: [viewerPresence.channelId, viewerPresence.userKey], set: { username, since, lastSeenAt: at } })
+          .run();
+        return since;
+      },
+      /** Someone left: their presence ends. Returns since when they were here (null if they weren't, or it had gone stale). */
+      leave(channelId: string, username: string, at: number, staleMs: number): number | null {
+        const key = username.trim().toLowerCase();
+        const row = db.delete(viewerPresence).where(and(eq(viewerPresence.channelId, channelId), eq(viewerPresence.userKey, key))).returning().get();
+        return row && row.lastSeenAt > at - staleMs ? row.since : null;
+      },
+      /** A sign they're still here (they chatted or tipped): renews their presence, if they're here. */
+      seen(channelId: string, username: string, at: number, staleMs: number) {
+        db.update(viewerPresence)
+          .set({ lastSeenAt: at })
+          .where(and(eq(viewerPresence.channelId, channelId), eq(viewerPresence.userKey, username.trim().toLowerCase()), gt(viewerPresence.lastSeenAt, at - staleMs)))
+          .run();
+      },
+      /** Everyone present in the channel (not gone stale), earliest arrival first. */
+      here: (channelId: string, at: number, staleMs: number) =>
+        db
+          .select({ username: viewerPresence.username, since: viewerPresence.since, lastSeenAt: viewerPresence.lastSeenAt })
+          .from(viewerPresence)
+          .where(and(eq(viewerPresence.channelId, channelId), gt(viewerPresence.lastSeenAt, at - staleMs)))
+          .orderBy(asc(viewerPresence.since))
+          .all(),
+      of: (channelId: string, username: string, at: number, staleMs: number) =>
+        db
+          .select({ username: viewerPresence.username, since: viewerPresence.since, lastSeenAt: viewerPresence.lastSeenAt })
+          .from(viewerPresence)
+          .where(and(eq(viewerPresence.channelId, channelId), eq(viewerPresence.userKey, username.trim().toLowerCase()), gt(viewerPresence.lastSeenAt, at - staleMs)))
+          .get() ?? null,
+      /** The channel's presence goes with it (the bot was removed). */
+      removeChannel: (channelId: string) => db.delete(viewerPresence).where(eq(viewerPresence.channelId, channelId)).run(),
+      /** Clears presence gone stale (kept no longer than it can count). Returns how many. */
+      prune: (at: number, staleMs: number): number => db.delete(viewerPresence).where(lte(viewerPresence.lastSeenAt, at - staleMs)).returning({ k: viewerPresence.userKey }).all().length,
     },
 
     /** The SDK's own facts that outlive a run, by key. */

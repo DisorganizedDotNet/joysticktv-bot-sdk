@@ -176,7 +176,11 @@ export function parseUninstall(ev: any): { eventId?: string; channelId: string }
 // Joystick documents only `enter_stream`/`leave_stream` { username }. The first few events of every other type are
 // logged by shape (field names and value types, never values), so a new or changed event shows up in the logs.
 
-export type Presence = { eventId?: string; channelId: string; username: string; joined: boolean };
+/**
+ * Someone arrived in or left the stream. `since`: when their presence began (for a leave, how long they had been here);
+ * the SDK fills it in from what it keeps (`rt.presence`), null when it didn't know they were here.
+ */
+export type Presence = { eventId?: string; channelId: string; username: string; joined: boolean; since?: number | null };
 
 export function parsePresence(ev: any): Presence | null {
   const type = ev?.event === "UserPresence" || ev?.event === "StreamEvent" ? snake(ev.type) : ev?.type;

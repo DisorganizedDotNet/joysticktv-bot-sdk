@@ -1,6 +1,6 @@
 // Every event from Joystick (or a test), in one place: a stream start or end updates the channel's live status first,
 // an uninstall removes the install, and the rest go to the part of the bot that handles them, one trace per event.
-import { eventShape, eventType, liveChange, parseChat, parseChatEdit, parsePresence, parseStreamEvent, parseUninstall } from "../joystick/events";
+import { eventShape, eventType, liveChange, parseChat, parseChatEdit, parsePresence, parseStreamEvent, parseTip, parseUninstall } from "../joystick/events";
 import type { ErrorHook } from "../telemetry/errors";
 import { sdkLog, type Logger } from "../telemetry/log";
 import type { Metrics } from "../telemetry/metrics";
@@ -23,6 +23,8 @@ export function createEvents<S extends SettingsSchema>(o: {
   handlers: Handlers;
   stats: Stats;
   tips: Tips;
+  /** Who is in each channel (see `rt.presence`): arrivals, leaves, and chat or tips as signs they're still here. */
+  presence: { enter(channelId: string, username: string): number; leave(channelId: string, username: string): number | null; seen(channelId: string, username: string): void };
   handleChat(chat: NonNullable<ReturnType<typeof parseChat>>): void;
   /** The streamer removed the bot: Joystick sends this on the connection that is about to stop working. */
   uninstalled(channelId: string): void;
@@ -31,6 +33,17 @@ export function createEvents<S extends SettingsSchema>(o: {
 }) {
   const { def, rt, metrics, onError, handlers, stats, tips } = o;
   const log = sdkLog(o.log, "event");
+  /**
+   * Presence is kept on a best-effort basis: a busy database must never stop a tip being taken in or a command running.
+   * What couldn't be written is caught up by the next sign (or goes stale).
+   */
+  const maybe = <T,>(fn: () => T, fallback: T): T => {
+    try {
+      return fn();
+    } catch {
+      return fallback;
+    }
+  };
 
   /** A stream ended and/or started (see rt.streams): the bot's hooks, ended first. */
   function streamChange(channelId: string, change: { started?: StreamSession; ended?: StreamSession }) {
@@ -45,6 +58,9 @@ export function createEvents<S extends SettingsSchema>(o: {
     // Every event, with its fields' names and types (never their values): what Joystick sends, as it arrives.
     const type = eventType(ev);
     log.debug("received", `received ${type}`, { type, ...(ev?.channel_id != null ? { channel: String(ev.channel_id) } : {}), shape: eventShape(ev) });
+    // A tip is a sign the tipper is still here.
+    const tipper = parseTip(ev);
+    if (tipper && !tipper.test) maybe(() => o.presence.seen(tipper.channelId, tipper.username), undefined);
     if (tips.receive(ev)) return;
 
     const chat = parseChat(ev);
@@ -54,6 +70,7 @@ export function createEvents<S extends SettingsSchema>(o: {
       stats.add("chats");
       metrics.event("new_message");
       tips.noteLine(chat);
+      maybe(() => o.presence.seen(chat.channelId, chat.username), undefined); // chatting is a sign they're still here
       return o.handleChat(chat);
     }
 
@@ -72,6 +89,7 @@ export function createEvents<S extends SettingsSchema>(o: {
     if (presence) {
       stats.add("presence");
       metrics.event(presence.joined ? "enter_stream" : "leave_stream");
+      presence.since = maybe(() => (presence.joined ? o.presence.enter(presence.channelId, presence.username) : o.presence.leave(presence.channelId, presence.username)), null);
       const onPresence = def.onPresence;
       if (onPresence) handlers.run("onPresence", presence.channelId, () => onPresence(rt.channel(presence.channelId), presence));
       return;
