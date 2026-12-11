@@ -44,7 +44,7 @@ export function testBot<B extends Bot>(make: (opts: BotOptions) => B, opts: { co
         throw new Error(`public bot message with a link (Joystick drops these): ${m.text.replace(/k=[^\s&]+/, "k=…")}`);
       sent.push({ channelId, ...m });
     },
-    config: { dbPath: ":memory:", publicUrl: "https://bot.test", logRawTips: false, ...opts.config },
+    config: { dbPath: ":memory:", publicUrl: "https://bot.test", ...opts.config },
   });
   const CHANNEL = "ch1";
 

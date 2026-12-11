@@ -20,7 +20,7 @@ const bot = createBot(
             bot.db.$client.run("INSERT INTO counted (id, by, amount) VALUES (?, ?, ?)", [tip.eventId!, name, tip.amount]);
           },
   },
-  { config: { dbPath: path, publicUrl: "http://localhost", logRawTips: false }, logSink: () => {} },
+  { config: { dbPath: path, publicUrl: "http://localhost" }, logSink: () => {} },
 );
 const until = Date.now() + ms;
 while (Date.now() < until) {

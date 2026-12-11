@@ -48,7 +48,7 @@ test("a tip whose handler fails is tried again and counted exactly once; nothing
   expect(t.take()).toEqual([]);
   expect(t.bot.rt.store.blocks.list(t.CHANNEL)).toEqual([]);
   expect(pending().map((p) => [p.id, p.attempts, p.lastError])).toEqual([["paid-1", 1, "Error: database is busy"]]);
-  expect(logged("tip.retry_scheduled")[0]).toMatchObject({ event_id: "paid-1", runs: 1, retry_in_s: DEFAULT_TUNING.tipRetryMs[0]! / 1000 });
+  expect(logged("tip.retrying")[0]).toMatchObject({ event_id: "paid-1", runs: 1, retry_in_s: DEFAULT_TUNING.tipRetryMs[0]! / 1000 });
   expect(errors).toHaveLength(1);
 
   t.bot.retryPending(); // too soon
@@ -97,8 +97,8 @@ test("after every retry fails the tip is given up on loudly, and stays where it 
     t.bot.retryPending();
   }
   expect(calls).toBe(DEFAULT_TUNING.tipRetryMs.length + 1);
-  expect(logged("tip.abandoned")).toHaveLength(1);
-  expect(logged("tip.abandoned")[0]).toMatchObject({ level: "error", event_id: "paid-2", amount: 750, runs: DEFAULT_TUNING.tipRetryMs.length + 1 });
+  expect(logged("tip.handling_failed")).toHaveLength(1);
+  expect(logged("tip.handling_failed")[0]).toMatchObject({ level: "error", event_id: "paid-2", amount: 750, runs: DEFAULT_TUNING.tipRetryMs.length + 1 });
   expect(errors.at(-1)!.context).toEqual({ where: "onTip", channelId: t.CHANNEL });
   expect(pending().map((p) => [p.id, p.attempts])).toEqual([["paid-2", DEFAULT_TUNING.tipRetryMs.length + 1]]);
 
@@ -147,8 +147,8 @@ test("a handler that never finishes doesn't hold its tip for ever: it is started
     t.bot.retryPending();
   }
   expect(calls).toBe(DEFAULT_TUNING.tipRetryMs.length + 1);
-  expect(logged("tip.handler_slow").length).toBeGreaterThanOrEqual(DEFAULT_TUNING.tipRetryMs.length);
-  expect(logged("tip.abandoned")).toHaveLength(1);
+  expect(logged("tip.handler_timed_out").length).toBeGreaterThanOrEqual(DEFAULT_TUNING.tipRetryMs.length);
+  expect(logged("tip.handling_failed")).toHaveLength(1);
   expect(pending().map((p) => p.id)).toEqual(["hung-1"]);
   t.bot.stop();
 });
@@ -175,7 +175,7 @@ test("a bot that must never run a tip twice sets tipRetries to 0: one failed run
   t.advance(86_400);
   t.bot.retryPending();
   expect(calls).toBe(1);
-  expect(lines.filter((l) => l.event === "tip.abandoned")).toHaveLength(1);
+  expect(lines.filter((l) => l.event === "tip.handling_failed")).toHaveLength(1);
   expect(t.bot.rt.store.pending.all().map((p) => p.id)).toEqual(["once-1"]);
 });
 
@@ -236,11 +236,11 @@ test("a tip event that can't be read is an error with the event's shape, never a
   const { t, logged, errors } = harness({ onTip: () => void calls++ });
   t.bot.handleEvent({ v: 2, type: "tipped", id: "odd-1", channel_id: t.CHANNEL, text: "", data: { who: "kat", how_much: { amount: 5 }, is_test: false } });
   expect(calls).toBe(0);
-  expect(logged("tip.unreadable")[0]).toMatchObject({ level: "error", channel: t.CHANNEL, event_id: "odd-1" });
-  expect(JSON.stringify(logged("tip.unreadable")[0])).not.toContain("kat");
+  expect(logged("tip.read_failed")[0]).toMatchObject({ level: "error", channel: t.CHANNEL, event_id: "odd-1" });
+  expect(JSON.stringify(logged("tip.read_failed")[0])).not.toContain("kat");
   expect(errors[0]!.context).toEqual({ where: "tip", channelId: t.CHANNEL });
   t.bot.heartbeat();
-  expect(logged("bot.heartbeat").at(-1)).toMatchObject({ tips_unreadable: 1, unknown_events: 0 });
+  expect(logged("bot.reported").at(-1)).toMatchObject({ tips_unreadable: 1, unknown_events: 0 });
 });
 
 test("amounts written with thousands separators are read; anything that isn't a whole number of tokens is not", () => {
@@ -299,7 +299,7 @@ test("a database error while recording an async handler's result never ends the 
   };
   t.tip("kat", 80, { id: "busy-1" });
   await Bun.sleep(30);
-  expect(logged("tip.bookkeeping_failed")).toHaveLength(1);
+  expect(logged("tip.record_failed")).toHaveLength(1);
   expect(pending()).toHaveLength(1); // handled, but its row is still there
 
   t.advance(3600);
@@ -319,7 +319,7 @@ test("a database error while recording an async handler's result never ends the 
   (failing.t.bot.rt.store.pending as any).failed = store.failed;
   failing.t.tip("kat", 5, { id: "busy-2" });
   await Bun.sleep(30);
-  expect(failing.logged("tip.bookkeeping_failed")).toHaveLength(1);
+  expect(failing.logged("tip.record_failed")).toHaveLength(1);
   store.failed = realFailed;
   process.off("unhandledRejection", onUnhandled);
   expect(unhandled).toEqual([]);
@@ -339,7 +339,7 @@ test("a run that reports after another run has taken the tip changes nothing, an
         ...minimalCommands,
         onTip: () => new Promise<void>((ok, fail) => (settle[name] = { ok, fail })),
       },
-      { clock, config: { dbPath: path, publicUrl: "http://localhost", logRawTips: false }, logSink: (level, line) => void lines.push({ level, by: name, ...JSON.parse(line) }) },
+      { clock, config: { dbPath: path, publicUrl: "http://localhost" }, logSink: (level, line) => void lines.push({ level, by: name, ...JSON.parse(line) }) },
     );
   const a = make("A");
   const b = make("B");
@@ -352,7 +352,7 @@ test("a run that reports after another run has taken the tip changes nothing, an
   settle.A!.fail(new Error("run 1 fails late"));
   await Bun.sleep(10);
   expect(held()).toEqual([[2, DEFAULT_TUNING.tipLeaseMs]]); // B's hold is untouched: no early third run
-  expect(lines.filter((l) => l.event === "tip.late_result" && l.by === "A")).toHaveLength(1);
+  expect(lines.filter((l) => l.event === "tip.result_timed_out" && l.by === "A")).toHaveLength(1);
 
   settle.B!.ok();
   await Bun.sleep(10);
@@ -372,7 +372,7 @@ test("a run that couldn't even start (the database was busy) isn't counted as on
   let now = 1_800_000_000_000;
   const bot = createBot(
     { info: { name: "Once", slug: "unstart", emoji: "1️⃣", operatorName: "Test", contactEmail: "" }, scopes: [], ...minimalCommands, tipRetries: 0, onTip: (_c, tip) => void counted.push(tip.amount) },
-    { clock: { now: () => now }, config: { dbPath: path, publicUrl: "http://localhost", logRawTips: false }, logSink: (level, line) => void lines.push({ level, ...JSON.parse(line) }) },
+    { clock: { now: () => now }, config: { dbPath: path, publicUrl: "http://localhost" }, logSink: (level, line) => void lines.push({ level, ...JSON.parse(line) }) },
   );
   bot.db.$client.run("PRAGMA busy_timeout = 30");
   const other = new Database(path);
@@ -387,8 +387,8 @@ test("a run that couldn't even start (the database was busy) isn't counted as on
   bot.handleEvent({ v: 2, type: "tipped", id: "u1", channel_id: "ch", data: { who: "kat", how_much: 900, is_test: false } });
   other.run("COMMIT");
   expect(counted).toEqual([]);
-  expect(lines.filter((l) => l.event === "tip.abandoned" || l.event === "handler.failed")).toEqual([]);
-  expect(lines.filter((l) => l.event === "tip.not_started")).toHaveLength(1);
+  expect(lines.filter((l) => l.event === "tip.handling_failed" || l.event === "handler.failed")).toEqual([]);
+  expect(lines.filter((l) => l.event === "tip.start_retrying")).toHaveLength(1);
 
   now += 1001;
   bot.retryPending();
@@ -406,7 +406,7 @@ test("tips held in memory are said once, wait in order, and none is dropped when
   const lines: any[] = [];
   const bot = createBot(
     { info: { name: "Park", slug: "park", emoji: "🅿️", operatorName: "Test", contactEmail: "" }, scopes: [], ...minimalCommands, onTip: (_c, tip) => void counted.push(tip.eventId!) },
-    { config: { dbPath: path, publicUrl: "http://localhost", logRawTips: false }, logSink: (level, line) => void lines.push({ level, ...JSON.parse(line) }) },
+    { config: { dbPath: path, publicUrl: "http://localhost" }, logSink: (level, line) => void lines.push({ level, ...JSON.parse(line) }) },
   );
   bot.db.$client.run("PRAGMA busy_timeout = 20");
   const other = new Database(path);
@@ -415,7 +415,7 @@ test("tips held in memory are said once, wait in order, and none is dropped when
   for (const id of ["p1", "p2", "p3"]) bot.handleEvent(tip(id));
   bot.retryPending();
   bot.retryPending();
-  expect(lines.filter((l) => l.event === "tip.intake_failed").map((l) => l.event_id)).toEqual(["p1", "p2", "p3"]); // once each, not once a pass
+  expect(lines.filter((l) => l.event === "tip.store_retrying").map((l) => l.event_id)).toEqual(["p1", "p2", "p3"]); // once each, not once a pass
   other.run("COMMIT");
 
   // The database turns busy again right after the first one is stored.
@@ -470,7 +470,7 @@ test("a tip still held in memory is never handled once the streamer has removed 
   const lines: any[] = [];
   const bot = createBot(
     { info: { name: "Gone", slug: "gone", emoji: "👋", operatorName: "Test", contactEmail: "" }, scopes: [], ...minimalCommands, onTip: (_c, tip) => void counted.push(tip.eventId!) },
-    { config: { dbPath: path, publicUrl: "http://localhost", logRawTips: false }, logSink: (level, line) => void lines.push({ level, ...JSON.parse(line) }) },
+    { config: { dbPath: path, publicUrl: "http://localhost" }, logSink: (level, line) => void lines.push({ level, ...JSON.parse(line) }) },
   );
   bot.db.$client.run("PRAGMA busy_timeout = 20");
   bot.rt.store.installs.save({ accessToken: `x.${btoa(JSON.stringify({ channel_id: "ch" }))}.x`, refreshToken: "r", expiresAt: Date.now() + 86_400_000 });
@@ -484,7 +484,7 @@ test("a tip still held in memory is never handled once the streamer has removed 
   other.run("COMMIT");
   bot.retryPending();
   expect(counted).toEqual(["held-2"]);
-  expect(lines.filter((l) => l.event === "pending.removed")[0]).toMatchObject({ channel: "ch", count: 1 });
+  expect(lines.filter((l) => l.event === "tip.removed")[0]).toMatchObject({ channel: "ch", count: 1 });
   bot.stop();
   bot.db.$client.close();
   other.close();
@@ -507,7 +507,7 @@ test("a repeat of a tip that was given up on is a duplicate, even after its id i
   t.tip("kat", 5, { id: "new-1" });
   t.bot.retryPending();
   expect(calls).toBe(2); // old-1 once, new-1 once
-  expect(lines.filter((l) => l.event === "tip.intake_failed")).toEqual([]);
+  expect(lines.filter((l) => l.event === "tip.store_retrying")).toEqual([]);
   expect(t.bot.rt.store.pending.all().map((p) => p.id)).toEqual(["old-1"]);
 });
 
@@ -557,7 +557,7 @@ test("while the database is locked a retry pass ends at the first row, and says 
   expect(claims).toBe(1); // not one timeout per waiting tip
   t.bot.retryPending();
   expect(claims).toBe(2);
-  expect(logged("tip.retry_waiting")).toHaveLength(1);
+  expect(logged("tip.db_busy_retrying")).toHaveLength(1);
   store.claim = realClaim;
   t.bot.retryPending();
   expect(counted.sort()).toEqual(["w1", "w2", "w3"]);
@@ -578,7 +578,7 @@ test("giving up on a tip is tied to the run and said once: a second process, or 
         tipRetries: 0,
         onTip: () => new Promise<void>((_ok, fail) => (failA = fail)),
       },
-      { clock, config: { dbPath: path, publicUrl: "http://localhost", logRawTips: false }, logSink: (level, line) => void lines.push({ level, by: name, ...JSON.parse(line) }) },
+      { clock, config: { dbPath: path, publicUrl: "http://localhost" }, logSink: (level, line) => void lines.push({ level, by: name, ...JSON.parse(line) }) },
     );
   const a = make("A");
   const b = make("B");
@@ -596,8 +596,8 @@ test("giving up on a tip is tied to the run and said once: a second process, or 
   failA(new Error("run 1 fails late"));
   await Bun.sleep(10);
   a.retryPending();
-  expect(lines.filter((l) => l.event === "tip.abandoned").map((l) => l.by)).toEqual(["B"]);
-  expect(lines.filter((l) => l.event === "tip.late_result").map((l) => l.by)).toEqual(["A"]);
+  expect(lines.filter((l) => l.event === "tip.handling_failed").map((l) => l.by)).toEqual(["B"]);
+  expect(lines.filter((l) => l.event === "tip.result_timed_out").map((l) => l.by)).toEqual(["A"]);
   expect(b.rt.store.pending.all().map((p) => p.lastError)).toEqual(["its last run never finished"]); // not overwritten
   a.stop();
   b.stop();
@@ -630,18 +630,18 @@ test("held tips are not quiet: a busy pass says so, one that can't be stored is 
   t.tip("kat", 5, { id: "q1" });
   t.bot.retryPending();
   t.bot.retryPending();
-  expect(logged("tip.retry_waiting")).toHaveLength(1);
+  expect(logged("tip.db_busy_retrying")).toHaveLength(1);
   t.bot.heartbeat();
-  expect(lines.filter((l) => l.event === "bot.heartbeat").at(-1)).toMatchObject({ tips_held: 1 });
+  expect(lines.filter((l) => l.event === "bot.reported").at(-1)).toMatchObject({ tips_held: 1 });
 
   why = "disk I/O error";
   for (let i = 0; i < 130; i++) {
     t.advance(1);
     t.bot.retryPending();
   }
-  expect(logged("tip.intake_failing").length).toBe(3); // at once, then once a minute: not once a second, not never
+  expect(logged("tip.store_failed").length).toBe(3); // at once, then once a minute: not once a second, not never
   store.accept = realAccept;
   t.bot.retryPending();
   t.bot.heartbeat();
-  expect(lines.filter((l) => l.event === "bot.heartbeat").at(-1)).toMatchObject({ tips_held: 0 });
+  expect(lines.filter((l) => l.event === "bot.reported").at(-1)).toMatchObject({ tips_held: 0 });
 });

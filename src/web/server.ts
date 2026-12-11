@@ -9,7 +9,7 @@ import type { SettingsSchema } from "../runtime/settings";
 import type { BotDefinition, Runtime } from "../runtime/types";
 import type { Install, Store } from "../storage/store";
 import type { ErrorHook } from "../telemetry/errors";
-import type { Logger } from "../telemetry/log";
+import { sdkLogs, type Logger } from "../telemetry/log";
 import type { Metrics } from "../telemetry/metrics";
 import { SpanKind, withSpan } from "../telemetry/tracing";
 import type { ControlCore } from "../runtime/control";
@@ -105,6 +105,7 @@ export function coarseKey(address: unknown): string {
 
 export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
   const { def, rt, config, log } = o;
+  const logs = sdkLogs(log);
   const handleEvent = o.handleEvent;
   const apiLimiter = new WindowLimiter(o.tuning.webRateWindowMs, o.clock, o.tuning.limiterMaxKeys);
   // The address the per-visitor rate limit counts. By default that's whoever opened the connection; a bot behind a
@@ -117,7 +118,7 @@ export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
       const address: unknown = visitorOf(request.headers, server?.requestIP(request)?.address);
       if (typeof address !== "string" && !saidBadAddress) {
         saidBadAddress = true;
-        o.log.warn("web.client_ip", "clientIp must return the visitor's address as text (and not a promise): it returned something else, so all visitors share one rate limit", { returned: typeof address });
+        logs.web.warn("client_ip_misconfigured", "clientIp must return the visitor's address as text (and not a promise): it returned something else, so all visitors share one rate limit", { returned: typeof address });
       }
       return address;
     } catch {
@@ -161,7 +162,7 @@ export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
     .onError({ as: "global" }, ({ code, error, set, request }) => {
       if (code === "NOT_FOUND" || code === "VALIDATION" || code === "PARSE" || code === "INVALID_COOKIE_SIGNATURE") return;
       if (typeof code === "number") return; // an explicit status(...) from a handler
-      log.error("http.error", "request failed", { method: request.method }, error);
+      logs.web.error("request_failed", "request failed", { method: request.method }, error);
       o.onError(error, { where: `HTTP ${request.method}` });
       set.status = 500;
       return o.messages.internalError;
@@ -197,7 +198,7 @@ export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
   if (def.routes) app.use(def.routes(rt));
 
   if (config.enableTestRoutes) {
-    log.warn("config.test_routes", "test routes enabled: POST /api/test/tip, /api/test/chat");
+    logs.config.warn("test_routes_enabled", "test routes enabled: POST /api/test/tip, /api/test/chat");
     app
       .post(
         "/api/test/tip",

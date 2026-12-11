@@ -98,7 +98,7 @@ test("the bot refreshes at start and on a timer, retries sooner after a failure,
   stop();
   const after = calls;
   expect(after).toBeGreaterThanOrEqual(3); // at start, the failed one, and its retry
-  expect(lines[0]).toEqual(["info", "cloudfront.ranges", { ranges: CLOUDFRONT_RANGES.length + 1 }]);
+  expect(lines[0]).toEqual(["info", "cloudfront.ranges_refreshed", { ranges: CLOUDFRONT_RANGES.length + 1 }]);
   expect(lines.some(([level, event]) => level === "warn" && event === "cloudfront.ranges_failed")).toBe(true);
   expect(fromCloudFront("203.0.113.7")).toBe(true); // the failure in between changed nothing
   await Bun.sleep(60);

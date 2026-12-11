@@ -25,7 +25,7 @@ function harness(o: { typed?: boolean; receiveBlockedTips?: boolean } = {}, extr
           ...(o.receiveBlockedTips ? { receiveBlockedTips: true } : {}),
           onTip: (_ctx, tip) => void got.push(tip),
         },
-        { ...opts, ...extra, config: { ...opts.config, ...extra.config }, logSink: (level, line) => void lines.push({ level, ...JSON.parse(line) }) },
+        { ...opts, ...extra, config: { logLevel: "debug", ...opts.config, ...extra.config }, logSink: (level, line) => void lines.push({ level, ...JSON.parse(line) }) },
       ),
     {},
   );
@@ -42,7 +42,7 @@ test("the chat line first, then the tip: handled at once, with the typed message
   realTip("Bob", 50, "t1");
   expect(seen()).toEqual([["Bob", 50, "dare1", 1]]);
   expect(pending()).toEqual([]);
-  expect(logged("tip.typed_message")[0]).toMatchObject({ order: "chat_first", amount: 50 });
+  expect(logged("tip.message_received")[0]).toMatchObject({ order: "chat_first", amount: 50 });
 });
 
 test("the tip first: it waits, stored, and is handled the moment its chat line arrives", () => {
@@ -56,7 +56,7 @@ test("the tip first: it waits, stored, and is handled the moment its chat line a
   t.chat("bob", "!TIP 50   dare 1 ");
   expect(seen()).toEqual([["Bob", 50, "dare 1", 1]]);
   expect(pending()).toEqual([]);
-  expect(logged("tip.typed_message")[0]).toMatchObject({ order: "tip_first" });
+  expect(logged("tip.message_received")[0]).toMatchObject({ order: "tip_first" });
   // Nothing more happens to it later.
   t.advance(60);
   t.bot.retryPending();
@@ -74,7 +74,7 @@ test("no chat line: the tip is handled once after the wait, without a message, a
   t.bot.retryPending();
   expect(seen()).toHaveLength(1);
   t.bot.heartbeat();
-  expect(lines.filter((l) => l.event === "bot.heartbeat").at(-1)).toMatchObject({ tips: 1, tips_retried: 0 });
+  expect(lines.filter((l) => l.event === "bot.reported").at(-1)).toMatchObject({ tips: 1, tips_retried: 0 });
 });
 
 test("a line pairs only with the same viewer, channel and amount, and one line labels one tip", () => {
@@ -101,7 +101,7 @@ test("a line older than the wait doesn't label a later tip", () => {
   realTip("Bob", 50, "t1");
   expect(seen()).toEqual([]); // held for a line of its own
   t.bot.retryPending();
-  expect(logged("tip.typed_line_unpaired")).toHaveLength(1);
+  expect(logged("tip.line_dropped")).toHaveLength(1);
   t.advance(WAIT_S + 1);
   t.bot.retryPending();
   expect(seen()).toEqual([["Bob", 50, null, 1]]);

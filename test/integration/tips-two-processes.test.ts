@@ -25,7 +25,7 @@ function bot(path: string, onTip: (b: ReturnType<typeof createBot>, tip: Tip) =>
   let b!: ReturnType<typeof createBot>;
   b = createBot(
     { info: info("two"), scopes: [], ...minimalCommands, onTip: (_ctx, tip) => onTip(b, tip) },
-    { config: { dbPath: path, publicUrl: "http://localhost", logRawTips: false }, logSink: (level, line) => void lines.push({ level, ...JSON.parse(line) }), ...extra },
+    { config: { dbPath: path, publicUrl: "http://localhost" }, logSink: (level, line) => void lines.push({ level, ...JSON.parse(line) }), ...extra },
   );
   return { b, lines };
 }
@@ -75,8 +75,8 @@ test("a handler that writes through its own connection can't count a tip more th
   }
   const got = mine.query("select count(*) as n from total").get() as { n: number };
   expect(got.n).toBeLessThanOrEqual(1);
-  expect(lines.filter((l) => l.event === "tip.retry_scheduled")[0]?.hint).toContain("bot.db");
-  expect(lines.filter((l) => l.event === "tip.abandoned")).toHaveLength(got.n === 0 ? 1 : 0);
+  expect(lines.filter((l) => l.event === "tip.retrying")[0]?.hint).toContain("bot.db");
+  expect(lines.filter((l) => l.event === "tip.handling_failed")).toHaveLength(got.n === 0 ? 1 : 0);
   b.db.$client.close();
   mine.close();
 });
@@ -91,7 +91,7 @@ test("a tip that arrives while the database is locked is held, said out loud wit
   b.handleEvent(tipEvent("locked-1", 5000));
   b.handleEvent(tipEvent("locked-1", 5000)); // delivered again meanwhile: still one tip
   expect(counted).toEqual([]);
-  const said = lines.filter((l) => l.event === "tip.intake_failed");
+  const said = lines.filter((l) => l.event === "tip.store_retrying");
   expect(said).toHaveLength(1);
   expect(said[0]).toMatchObject({ level: "error", event_id: "locked-1", amount: 5000 });
   b.retryPending(); // still locked

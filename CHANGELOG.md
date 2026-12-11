@@ -1,5 +1,79 @@
 # Changelog
 
+## 0.2.6
+
+- **Log levels and `LOG_LEVEL`.** A new `debug` level, below `info`, for routine successes: every event received
+  (with its field names and value types, never values), each tip handled, command run, handler finished and message or
+  whisper sent. `LOG_LEVEL` sets the lowest level written (`info` by default; `config.logLevel` in code). `Logger` has a
+  `debug` method; a logger passed in without one has its debug lines skipped.
+- **Every SDK log is named `group.thing_word`**, the word always one of a fixed set, so `*.failed` finds every failure
+  (docs/telemetry.md). Names that changed (a Grafana query or alert matching an old name needs the new one):
+
+| Was | Now |
+|---|---|
+| `bot.listening` | `bot.started` |
+| `bot.start` | `bot.installs_started` |
+| `bot.heartbeat` | `bot.reported` |
+| `bot.exit` | `bot.stopped` |
+| `bot.stopping_unfinished` | `bot.work_lost`, `bot.token_refresh_lost` |
+| `bot.shutdown_hook_failed`, `tick.failed`, `error_hook.failed` | `handler.failed` (with `where`) |
+| `pending.removed` | `tip.removed` |
+| `pending.pruned` | `cleanup.tips_removed` |
+| `pending.unhandled` | `event.handler_misconfigured` |
+| `housekeeping.failed` | `cleanup.failed` |
+| `event.shape` | `event.received` (`debug`, every event) |
+| `tip.intake_failed` | `tip.store_retrying` |
+| `tip.intake_failing` | `tip.store_failed` |
+| `tip.bookkeeping_failed` | `tip.record_failed` |
+| `tip.abandoned` | `tip.handling_failed` |
+| `tip.late_result` | `tip.result_timed_out` |
+| `tip.handler_slow` | `tip.handler_timed_out` |
+| `tip.not_started` | `tip.start_retrying` |
+| `tip.retry_scheduled` | `tip.retrying` |
+| `tip.retry_waiting` | `tip.db_busy_retrying` |
+| `tip.retry_failed` (the scan) | `tip.retry_scan_failed` |
+| `tip.typed_message` | `tip.message_received` (`debug`) |
+| `tip.typed_message_lost` | `tip.message_lost` |
+| `tip.typed_line_unpaired` | `tip.line_dropped` |
+| `tip.unreadable` | `tip.read_failed` |
+| `tip.dropped_blocked` | `tip.dropped` |
+| `chat.visibility` | `chat.private_received` (`debug`) |
+| `channel.streamer_save_failed` | `chat.streamer_save_failed` |
+| `send.dropped_no_gateway` | `send.message_dropped` |
+| `send.failed` | `send.queue_failed` |
+| `whisper.failed` | `send.whisper_failed` |
+| `outbox.dropped_stale` | `outbox.message_dropped` |
+| `link.sent` | `control.link_sent`, `control.link_refused`, `control.link_failed` |
+| `install.failed` | `install.add_failed` |
+| `install.introspect_failed` | `install.validity_check_failed` |
+| `install.revoked` | `install.revocation_received` |
+| `gateway.no_channel` | `install.events_dropped` |
+| `gateway.carrier` | `gateway.connection_changed` |
+| `gateway.error` | `gateway.action_refused` |
+| `gateway.handler_failed` | `gateway.delivery_failed` |
+| `gateway.unexpected` | `gateway.cleanup_failed`, `gateway.close_failed` |
+| `gateway.stale` | `gateway.connection_timed_out` |
+| `gateway.unauthorized` | `gateway.auth_refused` |
+| `gateway.subscription_rejected` | `gateway.subscription_refused` |
+| `gateway.server_disconnect` | `gateway.disconnect_received` |
+| `gateway.refresh_held` | `gateway.token_refresh_refused` |
+| `gateway.refresh_token_rejected` | `gateway.refresh_token_refused` |
+| `gateway.token_store_mismatch` | `gateway.token_save_refused` |
+| `gateway.token_saved` | `gateway.token_save_recovered` |
+| `live.status` | `live.changed` |
+| `http.error` | `web.request_failed` |
+| `web.client_ip` | `web.client_ip_misconfigured` |
+| `cloudfront.ranges` | `cloudfront.ranges_refreshed` |
+| `db.permissions` | `db.permissions_misconfigured` |
+| `config.missing_credentials` | `config.credentials_misconfigured` |
+| `config.test_routes` | `config.test_routes_enabled` |
+
+- **New lines when things go well:** `install.started` (an install's connection started), `outbox.restored` (messages
+  waiting from before a restart were picked up), `control.link_sent`, and at `debug` the routine successes above.
+- **Recoveries are said once:** `tip.store_recovered`, `tip.db_busy_recovered`, `live.check_recovered`,
+  `outbox.journal_recovered`, alongside `gateway.token_save_recovered`.
+- `LOG_RAW_TIPS` (`logRawTips`) has no effect: every event is logged at `debug` as `event.received`.
+
 ## 0.2.5
 
 - The terms page says the bot only sees that a tip happened and never receives or holds tokens or money.

@@ -1,5 +1,5 @@
 // One place every caught error goes, so an application can send them to whatever tracks its errors.
-import type { Logger } from "./log";
+import { sdkLog, type Logger } from "./log";
 
 /** Where an error was caught. `where` is a handler or command name (never chat text); `channelId` when it has one. */
 export type ErrorContext = { where: string; channelId?: string };
@@ -15,7 +15,7 @@ export function safeErrorHook(hook: ErrorHook | undefined, log?: Logger, reportE
   const report = (e: unknown) => {
     if (!log || Date.now() - lastReported < reportEveryMs) return;
     lastReported = Date.now();
-    log.error("error_hook.failed", "the onError hook itself failed: errors may not be reaching your error tracker", {}, e);
+    sdkLog(log, "handler").error("failed", "the onError hook itself failed: errors may not be reaching your error tracker", { where: "onError" }, e);
   };
   return (err, context) => {
     if (!hook) return;

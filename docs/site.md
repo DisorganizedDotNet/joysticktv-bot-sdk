@@ -55,5 +55,5 @@ keepCloudFrontRangesFresh(bot.rt.log);
 `visitorIp` reads `CloudFront-Viewer-Address`, and only when the request really came from one of CloudFront's
 addresses (the last entry your proxy wrote in `X-Forwarded-For`). The proxy must write that header itself and should
 only let CloudFront through; without such a proxy, don't use it. `keepCloudFrontRangesFresh` fetches AWS's published
-list at start and once a day (logged as `cloudfront.ranges`); the list shipped in the package is what it starts from
+list at start and once a day (logged as `cloudfront.ranges_refreshed`); the list shipped in the package is what it starts from
 and falls back to, and a bad answer never replaces the list in use.

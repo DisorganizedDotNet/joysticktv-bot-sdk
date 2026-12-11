@@ -8,7 +8,7 @@ import type { ControlCore } from "./control";
 import type { Messages } from "./messages";
 import type { Tuning } from "./tuning";
 import { safeErrorHook, type ErrorHook } from "../telemetry/errors";
-import { createLogger, type Logger } from "../telemetry/log";
+import { createLogger, sdkLogs, type Logger } from "../telemetry/log";
 import { createMetrics, type CommandOutcome, type Metrics } from "../telemetry/metrics";
 import { withSpan } from "../telemetry/tracing";
 import type { SettingsSchema } from "./settings";
@@ -45,6 +45,7 @@ export function createPipeline<S extends SettingsSchema>(
     control?: { core: ControlCore; chat?: { trigger: string; actions?: string[]; names?: Partial<Record<string, string>> }; link(channelId: string): string | null };
   },
 ) {
+  const logs = sdkLogs(log);
   const t = o.tuning;
   const m = o.messages;
   const cooldowns = new Cooldowns(rt.clock);
@@ -91,7 +92,7 @@ export function createPipeline<S extends SettingsSchema>(
   const fail = (where: string, channelId: string) => (e: unknown) => {
     stats.handler_errors++;
     metrics.handlerError(where);
-    log.error("handler.failed", `${where} failed`, { channel: channelId, where }, e);
+    logs.handler.error("failed", `${where} failed`, { channel: channelId, where }, e);
     onError(e, { where, channelId });
   };
 
@@ -106,10 +107,11 @@ export function createPipeline<S extends SettingsSchema>(
   function run(where: string, channelId: string, fn: () => void | Promise<void>) {
     const started = performance.now();
     const timed = () => metrics.handler(where, (performance.now() - started) / 1000);
+    const done = () => (timed(), logs.handler.debug("handled", `${where} finished`, { channel: channelId, where, ms: Math.round(performance.now() - started) }));
     try {
       const r = withSpan("bot.handler", { "bot.handler": where, "joystick.channel.id": channelId }, () => fn());
-      if (r instanceof Promise) track(r.then(timed, (e) => (timed(), fail(where, channelId)(e))));
-      else timed();
+      if (r instanceof Promise) track(r.then(done, (e) => (timed(), fail(where, channelId)(e))));
+      else done();
     } catch (e) {
       timed();
       fail(where, channelId)(e);
@@ -144,7 +146,7 @@ export function createPipeline<S extends SettingsSchema>(
     try {
       fn();
     } catch (e) {
-      log.error("tip.bookkeeping_failed", `couldn't record ${what}`, { channel: tip.channelId, ...(tip.eventId ? { event_id: tip.eventId } : {}) }, e);
+      logs.tip.error("record_failed", `couldn't record ${what}`, { channel: tip.channelId, ...(tip.eventId ? { event_id: tip.eventId } : {}) }, e);
       onError(e, { where: "onTip", channelId: tip.channelId });
     }
   };
@@ -157,8 +159,8 @@ export function createPipeline<S extends SettingsSchema>(
     if (!rt.store.pending.abandon(id, run, o)) return false;
     stats.tips_abandoned++;
     metrics.abandoned("tipped");
-    log.error(
-      "tip.abandoned",
+    logs.tip.error(
+      "handling_failed",
       silent
         ? "a tip's last allowed run never reported back (its process stopped, its handler never settled, or it couldn't be started): the tip is taken as NOT counted and is kept in pending_events"
         : "a tip's handler didn't finish in any of its runs: the tip was NOT counted and is kept in pending_events",
@@ -190,14 +192,16 @@ export function createPipeline<S extends SettingsSchema>(
       if (pendingId && runningTips.get(pendingId)?.run === start) runningTips.delete(pendingId);
     };
     const lateResult = (what: string) =>
-      log.warn("tip.late_result", `a tip's handler ${what} after its hold on the tip had ended (another run took it, or it was given up on): the tip may have been handled twice`, {
+      logs.tip.warn("result_timed_out", `a tip's handler ${what} after its hold on the tip had ended (another run took it, or it was given up on): the tip may have been handled twice`, {
         channel: tip.channelId,
         event_id: pendingId,
         run: start,
       });
+    const handled = () => logs.tip.debug("handled", "tip handled", { channel: tip.channelId, ...(tip.eventId ? { event_id: tip.eventId } : {}), amount: tip.amount, run: start });
     const succeeded = () => {
       timed();
       release();
+      handled();
       if (!pendingId) return;
       try {
         if (!rt.store.pending.done(pendingId, start)) lateResult("finished");
@@ -205,7 +209,7 @@ export function createPipeline<S extends SettingsSchema>(
         // The handler's work is done but the row is still there. It is kept out of the retry pass and removed as soon
         // as the database allows. If the process stops first, the tip is run again at the next start.
         unfinished.set(pendingId, start);
-        log.error("tip.bookkeeping_failed", "a tip was handled but couldn't be marked done: it is held and marked on the next pass", { channel: tip.channelId, event_id: pendingId }, e);
+        logs.tip.error("record_failed", "a tip was handled but couldn't be marked done: it is held and marked on the next pass", { channel: tip.channelId, event_id: pendingId }, e);
       }
     };
     const failed = (e: unknown) => {
@@ -215,7 +219,7 @@ export function createPipeline<S extends SettingsSchema>(
         // The handler never ran: the database couldn't be locked for it. That isn't one of the tip's runs.
         if (!warned.has(`not-started:${pendingId}`)) {
           warned.add(`not-started:${pendingId}`);
-          log.warn("tip.not_started", "a tip's handler couldn't be started (the database was busy); it will be started shortly", { channel: tip.channelId, event_id: pendingId }, e);
+          logs.tip.warn("start_retrying", "a tip's handler couldn't be started (the database was busy); it will be started shortly", { channel: tip.channelId, event_id: pendingId }, e);
         }
         try {
           rt.store.pending.unstart(pendingId, start, 1000);
@@ -230,7 +234,7 @@ export function createPipeline<S extends SettingsSchema>(
         const wait = t.tipRetryMs[start - 1];
         if (start >= maxStarts || wait === undefined) return void (abandonTip(tip, pendingId, start, { error: errorText(e) }) || lateResult("failed"));
         if (!rt.store.pending.failed(pendingId, start, errorText(e), wait)) return lateResult("failed");
-        log.warn("tip.retry_scheduled", "a tip's handler failed; it will be run again", {
+        logs.tip.warn("retrying", "a tip's handler failed; it will be run again", {
           channel: tip.channelId,
           event_id: pendingId,
           runs: start,
@@ -257,7 +261,7 @@ export function createPipeline<S extends SettingsSchema>(
         // Anything with a `then` is waited for, not only a native Promise.
         return isThenable(out) ? Promise.resolve(out).then(() => undefined) : undefined;
       });
-      if (!(r instanceof Promise)) return void timed();
+      if (!(r instanceof Promise)) return void (timed(), handled());
       if (pendingId) {
         // Keep hold of the tip while the handler runs, but not for ever: a handler that never settles stops being
         // protected, and its tip is started again by whoever finds it.
@@ -274,7 +278,7 @@ export function createPipeline<S extends SettingsSchema>(
         runningTips.set(id, { run: start, since, timer });
       }
       // The tracked promise never rejects: both outcomes are handled here, and neither may throw out.
-      track(r.then(succeeded, failed).catch((e) => log.error("tip.bookkeeping_failed", "couldn't record a tip's outcome", { channel: tip.channelId, ...(pendingId ? { event_id: pendingId } : {}) }, e)));
+      track(r.then(succeeded, failed).catch((e) => logs.tip.error("record_failed", "couldn't record a tip's outcome", { channel: tip.channelId, ...(pendingId ? { event_id: pendingId } : {}) }, e)));
     } catch (e) {
       failed(e);
     }
@@ -297,10 +301,10 @@ export function createPipeline<S extends SettingsSchema>(
       parked.push(tip);
       if (parked.length > t.tipsParkedMax) {
         const lost = parked.shift()!;
-        log.error("tip.lost", "too many tips are waiting for the database: the oldest was dropped and NOT counted", { channel: lost.channelId, event_id: lost.eventId, amount: lost.amount });
+        logs.tip.error("lost", "too many tips are waiting for the database: the oldest was dropped and NOT counted", { channel: lost.channelId, event_id: lost.eventId, amount: lost.amount });
         onError(new Error("a tip was dropped because the database stayed unavailable"), { where: "tip", channelId: lost.channelId });
       }
-      log.error("tip.intake_failed", "a tip couldn't be stored: it is held in memory and tried again every second, and is lost if the bot stops first", { channel: tip.channelId, event_id: id, amount: tip.amount }, e);
+      logs.tip.error("store_retrying", "a tip couldn't be stored: it is held in memory and tried again every second, and is lost if the bot stops first", { channel: tip.channelId, event_id: id, amount: tip.amount }, e);
       onError(e, { where: "tip", channelId: tip.channelId });
       return "waiting";
     }
@@ -335,7 +339,7 @@ export function createPipeline<S extends SettingsSchema>(
   const pushTo = <T,>(map: Map<string, T[]>, key: string, v: T) => void (map.get(key)?.push(v) ?? map.set(key, [v]));
   // No names or text in the log: the order and gap show how Joystick really sends the pair, to tune the wait.
   const paired = (tip: Tip, order: "tip_first" | "chat_first", gapMs: number) =>
-    log.info("tip.typed_message", "typed tip paired with its chat line", { channel: tip.channelId, amount: tip.amount, order, gap_ms: gapMs });
+    logs.tip.debug("message_received", "typed tip paired with its chat line", { channel: tip.channelId, amount: tip.amount, order, gap_ms: gapMs });
 
   /** Stores a tip that came without a message, held for its chat line. Outcomes as `takeInTip`. */
   function holdTip(tip: Tip): "taken" | "duplicate" | "waiting" | "failing" {
@@ -367,7 +371,7 @@ export function createPipeline<S extends SettingsSchema>(
       mine = rt.store.pending.release(tip.eventId!, tip as unknown as Record<string, unknown>, t.tipLeaseMs);
     } catch (e) {
       // The tip stays stored as it is: the retry pass runs it once its wait is over, without the message.
-      return log.warn("tip.typed_message_lost", "a typed tip's chat line couldn't be attached (the database was busy): the tip is handled without its message", { channel: tip.channelId, event_id: tip.eventId }, e);
+      return logs.tip.warn("message_lost", "a typed tip's chat line couldn't be attached (the database was busy): the tip is handled without its message", { channel: tip.channelId, event_id: tip.eventId }, e);
     }
     if (!mine) return; // the retry pass started it a moment ago, as it was stored
     paired(tip, "tip_first", rt.clock.now() - held.at);
@@ -383,7 +387,7 @@ export function createPipeline<S extends SettingsSchema>(
     }
     for (const [key, list] of tipLines) {
       const kept = list.filter((x) => inWait(x.at));
-      if (kept.length < list.length) log.info("tip.typed_line_unpaired", "a typed !tip line had no tip", { channel: key.split("\n")[0], lines: list.length - kept.length });
+      if (kept.length < list.length) logs.tip.info("line_dropped", "a typed !tip line had no tip", { channel: key.split("\n")[0], lines: list.length - kept.length });
       if (kept.length) tipLines.set(key, kept);
       else tipLines.delete(key);
     }
@@ -410,26 +414,28 @@ export function createPipeline<S extends SettingsSchema>(
    */
   function whisperLink(chat: Chat, what: string, text: string, elsewhere: string) {
     const ch = chat.channelId;
-    const note = (step: string) => log.info("link.sent", step, { channel: ch, link: what });
+    const fields = { channel: ch, link: what };
     const hint = () => isPublic(chat) && rt.say(ch, elsewhere, "command", undefined, { evenIfPaused: true });
-    if (!hasWhisper(ch)) return note("no whisper permission: said where it is"), void hint();
-    note("whispering");
+    if (!hasWhisper(ch)) return logs.control.warn("link_refused", "no whisper permission: said where to find the link instead", fields), void hint();
     rt.whisper(ch, chat.username, text).then(
-      (ok) => void (ok || (note("whisper refused: said where it is"), hint())),
+      (ok) =>
+        void (ok
+          ? logs.control.info("link_sent", "link whispered", fields)
+          : (logs.control.warn("link_refused", "Joystick refused the whisper: said where to find the link instead", fields), hint())),
       // Never logged: the text can hold a secret.
-      () => void (note("whisper failed: said where it is"), hint()),
+      () => void (logs.control.warn("link_failed", "whisper failed: said where to find the link instead", fields), hint()),
     );
   }
 
   function sendControlLink(chat: Chat) {
     const ch = chat.channelId;
     const link = o.control?.link(ch) ?? null;
-    if (!link) return log.info("link.sent", "control link asked for, but web control is off", { channel: ch });
+    if (!link) return logs.control.info("link_refused", "control link asked for, but web control is off", { channel: ch });
     // The link gives everything the streamer can do, so mods only get it if the streamer allows it.
     const allowed =
       chat.roles.streamer ||
       (chat.roles.mod && !rt.store.blocks.has(ch, chat.username) && (rt.settingsFor(ch) as Record<string, unknown>).modsGetControlLink === true);
-    if (!allowed) return log.info("link.sent", "control link refused", { channel: ch });
+    if (!allowed) return logs.control.info("link_refused", "control link refused", { channel: ch });
     if (cooldowns.hit(`${ch}:control-link:${chat.username.toLowerCase()}`, t.linkResendSeconds)) return;
     const name = def.info.name;
     whisperLink(chat, "control", m.controlLink({ name, url: link }), chat.roles.streamer ? m.controlLinkElsewhereStreamer({ name }) : m.controlLinkElsewhereMod({ name }));
@@ -476,7 +482,7 @@ export function createPipeline<S extends SettingsSchema>(
       const n = visibilityLogged.get(chat.visibility) ?? 0;
       if (n < 3 && visibilityLogged.size < 20) {
         visibilityLogged.set(chat.visibility, n + 1);
-        log.info("chat.visibility", "chat message that isn't public", { channel: chat.channelId, visibility: chat.visibility.slice(0, 40) });
+        logs.chat.debug("private_received", "chat message that isn't public", { channel: chat.channelId, visibility: chat.visibility.slice(0, 40) });
       }
     }
     // Whose channel this is. Joystick names the streamer on chat messages.
@@ -485,7 +491,7 @@ export function createPipeline<S extends SettingsSchema>(
       try {
         rt.store.channels.noteStreamer(chat.channelId, owner);
       } catch (e) {
-        log.warn("channel.streamer_save_failed", "couldn't save the streamer name", { channel: chat.channelId }, e);
+        logs.chat.warn("streamer_save_failed", "couldn't save the streamer name", { channel: chat.channelId }, e);
       }
     }
     if (chat.roles.bot) {
@@ -546,6 +552,7 @@ export function createPipeline<S extends SettingsSchema>(
     const parsed = parseArgs(cmd, tokens);
     if (!parsed) return outcome("bad_arguments"), whisper(m.usage({ emoji: def.info.emoji, line: usage(cmd, "chat") }));
     outcome("ran");
+    logs.chat.debug("command_handled", "command run", { channel: ch, command: id });
 
     const base = rt.channel(ch);
     const reply = (text: string) =>
@@ -592,15 +599,6 @@ export function createPipeline<S extends SettingsSchema>(
     return typeof v;
   };
   const describe = (ev: any) => ({ type: ev.type ?? ev.event, text: shape(ev.text), data: shape(ev.data ?? ev.metadata) });
-  let rawTipsLogged = 0;
-  const rawLogged = new Map<string, number>();
-  const logRaw = (type: string, ev: any) => {
-    if (!rt.config.logRawTips) return;
-    const n = rawLogged.get(type) ?? 0;
-    if (n >= 3) return;
-    rawLogged.set(type, n + 1);
-    log.info("event.shape", `${type} event shape`, { type, shape: describe(ev) });
-  };
 
   return {
     /** A stream ended and/or started (see rt.streams): the bot's hooks, ended first. */
@@ -616,17 +614,16 @@ export function createPipeline<S extends SettingsSchema>(
       if (onLiveStatus) run("onLiveStatus", channelId, () => onLiveStatus(rt.channel(channelId), live));
     },
     handleEvent(ev: any) {
+      // Every event, with its fields' names and types (never their values): what Joystick sends, as it arrives.
+      const type = String(ev?.type ?? ev?.event ?? "unknown").slice(0, 40);
+      logs.event.debug("received", `received ${type}`, { type, ...(ev?.channel_id != null ? { channel: String(ev.channel_id) } : {}), shape: describe(ev) });
       const tip = parseTip(ev);
-      if (tip && rawTipsLogged < 5 && rt.config.logRawTips) {
-        rawTipsLogged++;
-        log.info("event.shape", "tip event shape", { type: "tip", shape: describe(ev) });
-      }
       if (!tip && isTipEvent(ev)) {
         // A tip is money: one that can't be read must be loud, not one more "unknown event".
         stats.tips_unreadable++;
         metrics.unreadable("tipped");
         const channelId = ev.channel_id ?? ev.channelId;
-        log.error("tip.unreadable", "a tip event couldn't be read: the tip was NOT counted", {
+        logs.tip.error("read_failed", "a tip event couldn't be read: the tip was NOT counted", {
           ...(channelId != null ? { channel: String(channelId) } : {}),
           ...(typeof ev.id === "string" ? { event_id: ev.id } : {}),
           shape: describe(ev),
@@ -680,7 +677,6 @@ export function createPipeline<S extends SettingsSchema>(
       if (edit) {
         stats.chat_edits++;
         metrics.event("edit_message");
-        logRaw("edit_message", ev);
         // An edit never runs a command: a bot acts on what was first sent. Bots that keep viewer text can follow edits.
         const onChatEdit = def.onChatEdit;
         if (onChatEdit && !edit.roles.bot && !rt.store.blocks.has(edit.channelId, edit.username))
@@ -692,7 +688,6 @@ export function createPipeline<S extends SettingsSchema>(
       if (presence) {
         stats.presence++;
         metrics.event(presence.joined ? "enter_stream" : "leave_stream");
-        logRaw(presence.joined ? "enter_stream" : "leave_stream", ev);
         const onPresence = def.onPresence;
         if (onPresence) run("onPresence", presence.channelId, () => onPresence(rt.channel(presence.channelId), presence));
         return;
@@ -700,7 +695,6 @@ export function createPipeline<S extends SettingsSchema>(
 
       const other = parseStreamEvent(ev);
       if (other) {
-        logRaw(other.type, ev);
         if (!rt.store.seen(other.eventId)) return void metrics.duplicate(other.type);
         stats.stream_events++;
         metrics.event(other.type);
@@ -722,7 +716,7 @@ export function createPipeline<S extends SettingsSchema>(
       // loop stopped (nothing else runs: no renewals, no chat). So the pass ends at the first sign of it, and the next
       // one, a second later, starts over.
       const sayBusy = (e?: unknown) => {
-        if (!busySaid) log.warn("tip.retry_waiting", "the database is busy: waiting tips are looked at again shortly", { held: parked.length || undefined }, e);
+        if (!busySaid) logs.tip.warn("db_busy_retrying", "the database is busy: waiting tips are looked at again shortly", { held: parked.length || undefined }, e);
         busySaid = true;
       };
       const busy = (e: unknown) => isBusy(e) && (sayBusy(e), true);
@@ -752,12 +746,15 @@ export function createPipeline<S extends SettingsSchema>(
         const outcome = takeInTip(head, true);
         if (outcome === "waiting") return sayBusy();
         parked.shift();
-        if (outcome !== "failing") continue;
+        if (outcome !== "failing") {
+          logs.tip.info("store_recovered", "a tip held in memory was stored", { channel: head.channelId, event_id: head.eventId, held: parked.length });
+          continue;
+        }
         parked.push(head);
         // Still said now and then: it is lost if the bot stops, and somebody has to look at why.
         if (rt.clock.now() - failingSaidAt >= t.failingTipNoticeMs) {
           failingSaidAt = rt.clock.now();
-          log.error("tip.intake_failing", "a tip held in memory still can't be stored, and not because the database is busy: it is lost if the bot stops", { channel: head.channelId, event_id: head.eventId, held: parked.length });
+          logs.tip.error("store_failed", "a tip held in memory still can't be stored, and not because the database is busy: it is lost if the bot stops", { channel: head.channelId, event_id: head.eventId, held: parked.length });
         }
       }
       let due: ReturnType<typeof rt.store.pending.due>;
@@ -776,14 +773,14 @@ export function createPipeline<S extends SettingsSchema>(
           if (rt.clock.now() - mine.since <= t.tipHandlerTimeoutMs) continue;
           clearInterval(mine.timer);
           runningTips.delete(row.id);
-          log.warn("tip.handler_slow", "a tip's handler is still running after the time limit: the tip is started again", { channel: row.channelId, event_id: row.id, run: mine.run });
+          logs.tip.warn("handler_timed_out", "a tip's handler is still running after the time limit: the tip is started again", { channel: row.channelId, event_id: row.id, run: mine.run });
         }
         const tip = row.payload as unknown as Tip;
         try {
           if (row.type !== "tipped" || !def.onTip) {
             // Not this bot's to handle as it is built now. Kept, looked at again in an hour, and said once.
             rt.store.pending.postpone(row.id, NO_HANDLER, t.tipNoHandlerRetryMs);
-            if (!warned.has(row.type)) (warned.add(row.type), log.warn("pending.unhandled", "stored events have no handler in this bot; they are kept for 30 days", { type: row.type.slice(0, 40) }));
+            if (!warned.has(row.type)) (warned.add(row.type), logs.event.warn("handler_misconfigured", "stored events have no handler in this bot; they are kept for 30 days", { type: row.type.slice(0, 40) }));
             continue;
           }
           if (row.attempts >= maxStarts) {
@@ -794,7 +791,7 @@ export function createPipeline<S extends SettingsSchema>(
           // The streamer may have blocked the viewer since the tip arrived: the same rule as for a new tip.
           if (!tip.blocked && !def.receiveBlockedTips && rt.store.blocks.has(tip.channelId, tip.username)) {
             rt.store.pending.done(row.id);
-            log.info("tip.dropped_blocked", "a waiting tip was dropped: its viewer has been blocked since", { channel: tip.channelId, event_id: row.id });
+            logs.tip.info("dropped", "a waiting tip was dropped: its viewer has been blocked since", { channel: tip.channelId, event_id: row.id });
             continue;
           }
           if (!rt.store.pending.claim(row, t.tipLeaseMs)) continue; // another process, or another pass, took it
@@ -804,9 +801,10 @@ export function createPipeline<S extends SettingsSchema>(
         } catch (e) {
           if (busy(e)) return;
           // One row that can't be dealt with must not stop the others being looked at.
-          log.error("tip.retry_failed", "a waiting tip couldn't be looked at; it stays where it is", { channel: row.channelId, event_id: row.id }, e);
+          logs.tip.error("retry_failed", "a waiting tip couldn't be looked at; it stays where it is", { channel: row.channelId, event_id: row.id }, e);
         }
       }
+      if (busySaid) logs.tip.info("db_busy_recovered", "the database is answering again: waiting tips are being looked at");
       busySaid = false;
     },
     /** Tips held in memory because the database couldn't store them yet. */

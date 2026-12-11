@@ -22,7 +22,7 @@ import { openDb } from "./storage/db";
 import { createStore } from "./storage/store";
 import { safeErrorHook } from "./telemetry/errors";
 import { createFlags } from "./telemetry/flags";
-import { createLogger, type Logger, type LogSink } from "./telemetry/log";
+import { createLogger, sdkLogs, type Logger, type LogSink } from "./telemetry/log";
 import { createMetrics } from "./telemetry/metrics";
 import { withSpan } from "./telemetry/tracing";
 import { DEFAULT_WEB_CONTROL, type WebControlOptions } from "./web/control";
@@ -91,7 +91,8 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
   if (config.enableTestRoutes && config.host && !["127.0.0.1", "::1", "[::1]", "localhost"].includes(config.host))
     throw new Error(`${def.info.slug}: ENABLE_TEST_ROUTES is on but HOST (${config.host}) is not this machine only. Use 127.0.0.1, or turn the test routes off.`);
   const clock = opts.clock ?? systemClock;
-  const log: Logger = createLogger(def.info.slug, {}, opts.logSink, { maxValue: tuning.logMaxValue, maxFrames: tuning.logMaxFrames });
+  const log: Logger = createLogger(def.info.slug, {}, opts.logSink, { maxValue: tuning.logMaxValue, maxFrames: tuning.logMaxFrames }, config.logLevel);
+  const logs = sdkLogs(log);
   const metrics = createMetrics(def.info.slug);
   const onError = safeErrorHook(def.onError, log, tuning.errorHookReportMs);
   const db = openDb(config.dbPath, def.schema ?? {}, def.migrationsFolder);
@@ -102,7 +103,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
   if (config.dbPath !== ":memory:" && config.dbPath !== "" && !config.dbPath.startsWith("file:")) {
     try {
       const mode = statSync(config.dbPath).mode & 0o777;
-      if (mode & 0o007) log.warn("db.permissions", "the database file can be read by other users on this machine; it holds every streamer's tokens (chmod 600 it unless that is intended)", { mode: mode.toString(8) });
+      if (mode & 0o007) logs.db.warn("permissions_misconfigured", "the database file can be read by other users on this machine; it holds every streamer's tokens (chmod 600 it unless that is intended)", { mode: mode.toString(8) });
     } catch {}
   }
   const fetchImpl: Fetch = opts.fetch ?? ((url, init) => fetch(url, init));
@@ -119,7 +120,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
   /** Tips for the channel that are still held in memory are never handled. Touches no database, so it can't fail. */
   function dropHeldTips(channelId: string) {
     const held = pipeline.forgetChannel(channelId);
-    if (held) log.warn("pending.removed", "tips still waiting to be stored were dropped with the channel", { channel: channelId, count: held });
+    if (held) logs.tip.warn("removed", "tips still waiting to be stored were dropped with the channel", { channel: channelId, count: held });
   }
 
   /** The channel has no install left: kill its control link, then let the bot forget or hide its data. */
@@ -131,14 +132,14 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
     // bot no longer has, and the rows name viewers.
     store.outgoing.removeChannel(channelId); // chat still waiting to go out to it
     const dropped = store.pending.removeChannel(channelId);
-    if (dropped) log.warn("pending.removed", "unhandled tips were removed with the channel", { channel: channelId, count: dropped });
+    if (dropped) logs.tip.warn("removed", "unhandled tips were removed with the channel", { channel: channelId, count: dropped });
     // Nothing more will be heard from the channel: its stream (if one was on) ends here, so a reinstall starts afresh.
     const ended = streams.end(channelId);
     if (ended.ended) pipeline.streamChange(channelId, ended);
     try {
       def.onUninstall?.(channelId);
     } catch (e) {
-      log.error("handler.failed", "onUninstall failed", { channel: channelId, where: "onUninstall" }, e);
+      logs.handler.error("failed", "onUninstall failed", { channel: channelId, where: "onUninstall" }, e);
       onError(e, { where: "onUninstall", channelId });
     }
   }
@@ -177,7 +178,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
   const queue = (channelId: string, msg: Parameters<Sender>[1], recorded?: { row?: number; at: number }) => {
     if (installs.send(channelId, msg, recorded)) return;
     // Never log the text: it can carry viewer names, viewer text or a control secret.
-    log.warn("send.dropped_no_gateway", "no gateway for channel; dropped a message", { channel: channelId, kind: msg.kind });
+    logs.send.warn("message_dropped", "no gateway for channel; dropped a message", { channel: channelId, kind: msg.kind });
     if (recorded?.row !== undefined) {
       try {
         store.outgoing.take(recorded.row, channelId, msg, recorded.at);
@@ -202,7 +203,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
       row = store.outgoing.add(channelId, msg, at);
     } catch (e) {
       // Not recorded: it is still said after the commit, but only from memory.
-      log.warn("outbox.journal_failed", "outgoing chat couldn't be recorded: it waits in memory only", { channel: channelId }, e);
+      logs.outbox.warn("journal_failed", "outgoing chat couldn't be recorded: it waits in memory only", { channel: channelId }, e);
     }
     current.push(() => queue(channelId, msg, { row, at }));
   };
@@ -231,7 +232,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
         send();
       } catch (e) {
         // The database work is committed: a message that couldn't be queued must not undo it or stop the others.
-        log.error("send.failed", "a chat message couldn't be queued", {}, e);
+        logs.send.error("queue_failed", "a chat message couldn't be queued", {}, e);
       }
     }
   }
@@ -266,13 +267,13 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
         const answer = await rt.joystickApi<{ sent?: unknown } | null>(channelId, "POST", "/chat/whispers", { username, text: chatSafe(text) });
         // Joystick can accept the request and still not deliver the whisper. That is not "sent".
         if (answer?.sent === false) {
-          log.warn("whisper.failed", "Joystick did not send the whisper", { channel: channelId, detail: "sent: false" });
+          logs.send.warn("whisper_failed", "Joystick did not send the whisper", { channel: channelId, detail: "sent: false" });
           return false;
         }
         return true;
       } catch (e) {
         // Never log the text or the name: the text can hold a link or a secret.
-        log.warn("whisper.failed", "whisper failed", { channel: channelId, detail: e instanceof Error ? e.message.slice(0, 200) : "error" });
+        logs.send.warn("whisper_failed", "whisper failed", { channel: channelId, detail: e instanceof Error ? e.message.slice(0, 200) : "error" });
         return false;
       }
     },
@@ -298,7 +299,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
   const accessLink = (secret: string) => `${config.publicUrl}${web!.page}#k=${encodeURIComponent(secret)}`;
   /** A failure inside a control action: logged and passed to the error hook like a handler's. */
   const onFailure = (where: string, channelId: string) => (e: unknown) => {
-    log.error("handler.failed", `${where} failed`, { channel: channelId, where }, e);
+    logs.handler.error("failed", `${where} failed`, { channel: channelId, where }, e);
     onError(e, { where, channelId });
   };
   const control: ControlCore = createControl<S>({
@@ -356,7 +357,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
       // Not a bot's handler (those are caught where they run): the SDK itself failed on this event, such as the
       // database refusing a write. Said once, with the channel, and passed to the error hook like any other.
       const channelId = ev?.channel_id != null ? String(ev.channel_id) : undefined;
-      log.error("event.failed", "an event couldn't be handled", { ...(channelId ? { channel: channelId } : {}), type: String(ev?.type ?? ev?.event ?? "unknown").slice(0, 40) }, e);
+      logs.event.error("failed", "an event couldn't be handled", { ...(channelId ? { channel: channelId } : {}), type: String(ev?.type ?? ev?.event ?? "unknown").slice(0, 40) }, e);
       onError(e, { where: "event", ...(channelId ? { channelId } : {}) });
     }
   }
@@ -395,7 +396,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
   /** One line a minute: gateway state, event counts since the last line, memory. Counts and ids only. */
   function heartbeat() {
     const mem = process.memoryUsage();
-    log.info("bot.heartbeat", "heartbeat", {
+    logs.bot.info("reported", "heartbeat", {
       installs: installs.size,
       connected: installs.connected,
       uptime_s: Math.round((Date.now() - startedAt) / 1000),
@@ -430,11 +431,11 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
     },
     start() {
       if (!config.clientId || !config.clientSecret)
-        log.warn("config.missing_credentials", "JOYSTICK_CLIENT_ID / JOYSTICK_CLIENT_SECRET not set");
+        logs.config.warn("credentials_misconfigured", "JOYSTICK_CLIENT_ID / JOYSTICK_CLIENT_SECRET not set");
       store.installs.tidy();
       const all = store.installs.all();
       startedAt = Date.now();
-      log.info("bot.start", `starting ${all.length} install(s)`, { build: BUILD, bun: Bun.version, installs: all.length, ids: all.map((i) => i.id).join(",") || "none" });
+      logs.bot.info("installs_started", `starting ${all.length} install(s)`, { build: BUILD, bun: Bun.version, installs: all.length, ids: all.map((i) => i.id).join(",") || "none" });
       for (const i of all) installs.start(i);
       running = true;
       const housekeeping = () => {
@@ -443,9 +444,9 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
           // Tips that were given up on name a viewer: they are kept a month for whoever runs the bot, then removed.
           store.outgoing.prune(tuning.outboxMaxWaitMs); // too stale to say: the text can name viewers, so it isn't kept
           const old = store.pending.prune(tuning.tipsAbandonedKeepMs, pipeline.unhandledNote);
-          if (old) log.warn("pending.pruned", "tips never handled were removed after being kept", { count: old, kept_days: Math.round(tuning.tipsAbandonedKeepMs / 86_400_000) });
+          if (old) logs.cleanup.warn("tips_removed", "tips never handled were removed after being kept", { count: old, kept_days: Math.round(tuning.tipsAbandonedKeepMs / 86_400_000) });
         } catch (e) {
-          log.error("housekeeping.failed", "hourly clean-up failed", {}, e);
+          logs.cleanup.error("failed", "hourly clean-up failed", {}, e);
         }
       };
       housekeeping();
@@ -456,7 +457,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
         try {
           pipeline.retryPending();
         } catch (e) {
-          log.error("tip.retry_failed", "couldn't look for tips to retry", {}, e);
+          logs.tip.error("retry_scan_failed", "couldn't look for tips to retry", {}, e);
           onError(e, { where: "retryPending" });
         }
       }, tuning.retryPassMs);
@@ -466,9 +467,9 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
         tick = setInterval(() => {
           try {
             const r: unknown = onTick();
-            if (r instanceof Promise) r.catch((e) => (log.error("tick.failed", "tick failed", {}, e), onError(e, { where: "onTick" })));
+            if (r instanceof Promise) r.catch((e) => (logs.handler.error("failed", "onTick failed", { where: "onTick" }, e), onError(e, { where: "onTick" })));
           } catch (e) {
-            log.error("tick.failed", "tick failed", {}, e);
+            logs.handler.error("failed", "onTick failed", { where: "onTick" }, e);
             onError(e, { where: "onTick" });
           }
         }, tuning.tickMs);
@@ -480,7 +481,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
       process.once("SIGTERM", () => void bot.shutdown("SIGTERM"));
       process.once("SIGINT", () => void bot.shutdown("SIGINT"));
       // Log-only: says how the process ended (a crash shows its exit code). It doesn't change how or when it exits.
-      process.once("exit", (code) => log.info("bot.exit", "exiting", { code, uptime_s: Math.round((Date.now() - startedAt) / 1000) }));
+      process.once("exit", (code) => logs.bot.info("stopped", "exiting", { code, uptime_s: Math.round((Date.now() - startedAt) / 1000) }));
       // With the test routes on, the server only answers this machine, whatever PUBLIC_URL says: they let whoever can
       // reach them act as any streamer.
       // A name can resolve to one address family only ("localhost" is ::1 alone on some machines): an address is used.
@@ -489,7 +490,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
       const hostname = asked ?? (config.enableTestRoutes ? (new URL(config.publicUrl).hostname.replace(/^\[|\]$/g, "") === "::1" ? "::1" : "127.0.0.1") : undefined);
       app.listen({ port: config.port, maxRequestBodySize: config.maxRequestBodyBytes, ...(hostname ? { hostname } : {}) });
       const shown = !hostname ? "localhost" : hostname.includes(":") ? `[${hostname}]` : hostname;
-      log.info("bot.listening", `${def.info.emoji} ${def.info.name} on http://${shown}:${config.port}`, { port: config.port, host: hostname ?? "every interface", public: config.publicUrl });
+      logs.bot.info("started", `${def.info.emoji} ${def.info.name} on http://${shown}:${config.port}`, { port: config.port, host: hostname ?? "every interface", public: config.publicUrl });
     },
     stop() {
       clearInterval(tick);
@@ -521,13 +522,13 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
       const { drainMs = tuning.shutdownDrainMs, exit = (code: number) => process.exit(code) } = o;
       if (shuttingDown) return;
       shuttingDown = true;
-      log.info("bot.stopping", `stopping on ${signal}`, { signal, queued: installs.waiting, handlers: pipeline.busy });
+      logs.bot.info("stopping", `stopping on ${signal}`, { signal, queued: installs.waiting, handlers: pipeline.busy });
       const until = Date.now() + drainMs;
       // Handlers still at work finish first (they may queue chat), then what is queued goes out: both within `drainMs`.
       await Promise.race([pipeline.idle(), Bun.sleep(drainMs)]);
       while (installs.waiting > 0 && Date.now() < until) await Bun.sleep(100);
       if (pipeline.busy > 0 || installs.waiting > 0)
-        log.warn("bot.stopping_unfinished", "stopping with work unfinished: tips are kept and retried at the next start; other handlers and queued chat are lost", { handlers: pipeline.busy, queued: installs.waiting });
+        logs.bot.warn("work_lost", "stopping with work unfinished: tips are kept and retried at the next start; other handlers and queued chat are lost", { handlers: pipeline.busy, queued: installs.waiting });
       try {
         bot.stop();
         // A token refresh Joystick is still answering must be stored before the database closes: Joystick has already
@@ -535,17 +536,17 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
         // Almost always there is nothing to wait for. When there is, it is worth several seconds: Joystick has already
         // retired the old token, so losing the new one loses the install.
         const waited = await Promise.race([installs.settled().then(() => true), Bun.sleep(tuning.shutdownRefreshWaitMs).then(() => false)]);
-        if (!waited) log.error("bot.stopping_unfinished", "stopping while a token refresh is still unanswered: if Joystick completes it, that install's new tokens are lost");
+        if (!waited) logs.bot.error("token_refresh_lost", "stopping while a token refresh is still unanswered: if Joystick completes it, that install's new tokens are lost");
         if (app.server) await Promise.race([app.stop().catch(() => {}), Bun.sleep(tuning.serverStopWaitMs)]);
         db.$client.close();
       } catch (e) {
-        log.error("bot.stop_failed", "clean stop failed", {}, e);
+        logs.bot.error("stop_failed", "clean stop failed", {}, e);
       }
       if (def.onShutdown) {
         try {
           await Promise.race([Promise.resolve().then(() => def.onShutdown!()), Bun.sleep(tuning.shutdownHookMs)]);
         } catch (e) {
-          log.error("bot.shutdown_hook_failed", "onShutdown failed", {}, e);
+          logs.handler.error("failed", "onShutdown failed", { where: "onShutdown" }, e);
         }
       }
       exit(0);
