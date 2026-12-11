@@ -132,16 +132,27 @@ export function createLogger(bot: string, base: LogFields = {}, sink: LogSink = 
 
 /** The parts of the SDK that log: the first half of every SDK log name. */
 export const LOG_GROUPS = [
-  "bot", "chat", "cleanup", "cloudfront", "config", "control", "db", "event", "gateway", "handler", "install", "live",
+  "bot", "chat", "cleanup", "cloudfront", "config", "db", "event", "gateway", "handler", "install", "link", "live",
   "outbox", "send", "tip", "web",
 ] as const;
 export type LogGroup = (typeof LOG_GROUPS)[number];
 
-/** What happened: the last word of every SDK log name. */
+/**
+ * What happened: the last word of every SDK log name. Each means one thing everywhere:
+ *
+ * - `refused`: Joystick said no (an action, a token, a whisper).
+ * - `held`: the bot chose not to do something, on purpose and safely (a link the asker may not have, a token it won't
+ *   present again).
+ * - `dropped`: the bot let something go on purpose (a blocked viewer's tip, a reply when too many are waiting).
+ * - `lost`: something went missing by accident (a message that waited too long, a tip that couldn't be stored).
+ * - `removed`: deleted along with what it belonged to, or by the clean-up.
+ * - `retrying`: failed, and will be tried again; `recovered`: was failing, works again (said once); `failed`: failed.
+ * - `misconfigured`: a setting or the bot's code needs fixing; `timed_out`: took longer than allowed.
+ */
 export const LOG_WORDS = [
   "added", "started", "stopping", "stopped", "reported", "connected", "disconnected", "received", "sent", "refreshed",
-  "removed", "restored", "changed", "enabled", "handled", "recovered", "refused", "dropped", "lost", "retrying", "timed_out",
-  "misconfigured", "failed",
+  "removed", "restored", "changed", "enabled", "handled", "recovered", "refused", "held", "dropped", "lost", "retrying",
+  "timed_out", "misconfigured", "failed",
 ] as const;
 export type LogWord = (typeof LOG_WORDS)[number];
 
@@ -166,8 +177,3 @@ export function sdkLog(log: Logger, group: LogGroup): SdkLog {
   };
 }
 
-/** Every group's `SdkLog` over one logger: `logs.tip.warn("removed", …)` writes `tip.removed`. */
-export type SdkLogs = Record<LogGroup, SdkLog>;
-export function sdkLogs(log: Logger): SdkLogs {
-  return Object.fromEntries(LOG_GROUPS.map((g) => [g, sdkLog(log, g)])) as SdkLogs;
-}

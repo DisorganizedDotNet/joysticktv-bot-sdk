@@ -342,7 +342,7 @@ test("a REST call made before the bot starts doesn't leave its gateway holding t
     expect(presented).toEqual(["refresh-1"]); // presented once, not again by the gateway
     expect(bot.rt.store.installs.byChannel("ch1")!.refreshToken).toBe("refresh-2");
     expect(FakeSocket.all.at(-1)!.url).toContain(encodeURIComponent(jwt("ch1") + "2")); // connected with the new token
-    expect(lines.filter((l) => l.event === "gateway.token_save_refused")).toEqual([]);
+    expect(lines.filter((l) => l.event === "gateway.token_save_held")).toEqual([]);
   } finally {
     bot.stop();
     globalThis.WebSocket = RealSocket;
@@ -439,4 +439,44 @@ test("the control page is served at /control only: a secret in the path is never
   const page = await t.bot.app.handle(new Request("http://localhost/control"));
   expect([200, 404]).toContain(page.status); // 404 when the bot has no site built; never a different page
   expect((await t.bot.app.handle(new Request("http://localhost/control/some-secret"))).status).toBe(404);
+});
+
+test("every answer says nosniff; the pages that show a control link can't be framed, cached or leak a referrer", async () => {
+  const dist = join(tmpdir(), `site-${crypto.randomUUID()}`);
+  await Bun.write(join(dist, "installed.html"), "<p>installed</p>");
+  await Bun.write(join(dist, "control.html"), "<p>control</p>");
+  await Bun.write(join(dist, "index.html"), "<p>home</p>");
+  try {
+    const t = testBot((o: BotOptions) =>
+      createBot({ info: info("headers"), scopes: [], ...minimalCommands, webDist: dist, control: { web: true } } as any, { ...o, logSink: () => {} }),
+    );
+    for (const path of ["/installed", "/control"]) {
+      const res = await t.bot.app.handle(new Request(`http://localhost${path}`));
+      expect(res.status, path).toBe(200);
+      expect(res.headers.get("x-frame-options"), path).toBe("DENY");
+      expect(res.headers.get("content-security-policy"), path).toBe("frame-ancestors 'none'");
+      expect(res.headers.get("referrer-policy"), path).toBe("no-referrer");
+      expect(res.headers.get("cache-control"), path).toBe("no-store");
+      expect(res.headers.get("x-content-type-options"), path).toBe("nosniff");
+    }
+    const home = await t.bot.app.handle(new Request("http://localhost/"));
+    expect(home.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(home.headers.get("x-frame-options")).toBeNull(); // a bot's own pages may be embedded
+    const health = await t.bot.app.handle(new Request("http://localhost/health"));
+    expect(health.headers.get("x-content-type-options")).toBe("nosniff");
+  } finally {
+    rmSync(dist, { recursive: true, force: true });
+  }
+});
+
+test("a token answer without both tokens is refused, never stored over a working install's", async () => {
+  const { createOAuth } = await import("../../src/joystick/oauth");
+  for (const body of [{}, { access_token: "a" }, { refresh_token: "r" }, { access_token: "", refresh_token: "r" }, { access_token: 1, refresh_token: "r" }]) {
+    const oauth = createOAuth({ clientId: "i", clientSecret: "s", publicUrl: "http://localhost" }, [], async () => json({ ...body, expires_in: 3600 }));
+    await expect(oauth.refresh("old")).rejects.toThrow("no access token or refresh token");
+    await expect(oauth.exchangeCode("code")).rejects.toThrow("no access token or refresh token");
+  }
+  const ok = createOAuth({ clientId: "i", clientSecret: "s", publicUrl: "http://localhost" }, [], async () => json({ access_token: "a", refresh_token: "r", expires_in: "nonsense" }));
+  const tokens = await ok.refresh("old");
+  expect(tokens.expiresAt).toBeLessThanOrEqual(Date.now()); // an expiry that can't be read is taken as now: refreshed early, never late
 });

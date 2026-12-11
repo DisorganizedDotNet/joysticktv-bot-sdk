@@ -308,7 +308,7 @@ test("single connection: when the streamer whose install carries the connection 
   expect(await until(() => w.said(others[0]!).length === 1 && w.said(others[1]!).length === 1)).toBe(true);
   await Bun.sleep(200);
   expect(w.said(carrierChannel)).toEqual([]);
-  expect(w.logs.some((l) => l.event === "gateway.connection_changed")).toBe(true);
+  expect(w.logs.some((l) => l.event === "install.connection_changed")).toBe(true);
 });
 
 test("single connection: when Joystick refuses the carrying install's token and no new one can be had, another install takes over and nothing is removed", async () => {

@@ -1,4 +1,4 @@
-import { parseLogLevel } from "../telemetry/log";
+import { parseLogLevel, sdkLog, type Logger } from "../telemetry/log";
 
 const env = Bun.env;
 
@@ -46,3 +46,44 @@ export function loadConfig(defaults: { dbPath: string }) {
 }
 
 export type BotConfig = ReturnType<typeof loadConfig>;
+
+/** Whether a URL's host is this machine or a name reserved for testing (`.localhost`, `.test`). */
+export function isLocalUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1" || host.endsWith(".localhost") || host.endsWith(".test");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Refuses settings that would be unsafe to run with. The test routes let anyone who can reach the bot send it chat and
+ * tips as anybody, the streamer included; on a public address that hands out every channel's control link.
+ */
+export function checkConfig(config: BotConfig, slug: string) {
+  if (config.enableTestRoutes && !isLocalUrl(config.publicUrl))
+    throw new Error(`${slug}: ENABLE_TEST_ROUTES is on but PUBLIC_URL (${config.publicUrl}) is not a local address. The test routes let anyone act as any streamer: turn them off, or use localhost or a .test name.`);
+  // And they are only ever served to this machine, whatever address is asked for.
+  if (config.enableTestRoutes && config.host && !["127.0.0.1", "::1", "[::1]", "localhost"].includes(config.host))
+    throw new Error(`${slug}: ENABLE_TEST_ROUTES is on but HOST (${config.host}) is not this machine only. Use 127.0.0.1, or turn the test routes off.`);
+}
+
+/** Says, when the bot starts, what in its settings needs attention. */
+export function reportConfig(config: BotConfig, log: Logger) {
+  const say = sdkLog(log, "config");
+  if (!config.clientId || !config.clientSecret) say.warn("credentials_misconfigured", "JOYSTICK_CLIENT_ID / JOYSTICK_CLIENT_SECRET not set");
+  if (config.enableTestRoutes) say.warn("test_routes_enabled", "test routes enabled: POST /api/test/tip, /api/test/chat");
+}
+
+/**
+ * The address the web server listens on, or undefined for every interface. With the test routes on it is this machine
+ * only, whatever PUBLIC_URL says. A name can resolve to one address family only ("localhost" is ::1 alone on some
+ * machines), so an address is used.
+ */
+export function listenAddress(config: BotConfig): string | undefined {
+  const asked = config.host === "localhost" ? "127.0.0.1" : config.host?.replace(/^\[|\]$/g, "");
+  if (asked) return asked;
+  if (!config.enableTestRoutes) return undefined;
+  return new URL(config.publicUrl).hostname.replace(/^\[|\]$/g, "") === "::1" ? "::1" : "127.0.0.1";
+}

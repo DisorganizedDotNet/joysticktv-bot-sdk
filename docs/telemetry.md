@@ -26,12 +26,23 @@ One JSON object per line. `debug` and `info` go to stdout, `warn` and `error` to
 
 Every line the SDK writes is named `group.thing_word`:
 
-- **group**: the part of the SDK: `bot`, `chat`, `cleanup`, `cloudfront`, `config`, `control`, `db`, `event`,
-  `gateway`, `handler`, `install`, `live`, `outbox`, `send`, `tip`, `web`.
+- **group**: the part of the SDK, one per source file: `bot`, `chat`, `cleanup`, `cloudfront`, `config`, `db`, `event`,
+  `gateway`, `handler`, `install`, `link`, `live`, `outbox`, `send`, `tip`, `web`.
 - **thing**: optional, when a group logs about more than one thing (`gateway.token_refreshed`).
 - **word**: what happened, always one of `added`, `started`, `stopping`, `stopped`, `reported`, `connected`,
   `disconnected`, `received`, `sent`, `refreshed`, `removed`, `restored`, `changed`, `enabled`, `handled`, `recovered`,
-  `refused`, `dropped`, `lost`, `retrying`, `timed_out`, `misconfigured`, `failed`.
+  `refused`, `held`, `dropped`, `lost`, `retrying`, `timed_out`, `misconfigured`, `failed`.
+
+Each word means one thing everywhere:
+
+| Word | Means |
+|---|---|
+| `refused` | Joystick said no: an action, a token, a whisper |
+| `held` | the bot chose not to, on purpose and safely: a link the asker may not have, a token it won't present again |
+| `dropped` | let go on purpose: a blocked viewer's tip, a reply when too many are waiting |
+| `lost` | gone by accident: a message that waited too long, a tip that couldn't be stored |
+| `removed` | deleted with what it belonged to, or by the clean-up |
+| `retrying` / `recovered` / `failed` | failed and will be tried again / was failing and works again (said once) / failed |
 
 So `*.failed` finds every failure, and a `*_recovered` line says once that something which was failing works again.
 The lists are exported as `LOG_GROUPS` and `LOG_WORDS` from `/telemetry`. A bot's own lines (`rt.log`) can use any

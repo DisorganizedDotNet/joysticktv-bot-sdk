@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.2.7
+
+- **The runtime is one module per part of the bot**, and each module logs under one name: `events`, `tips`, `chat`,
+  `links`, `handlers`, `send`, `outbox`, `installs`, `live`, `cleanup`, `config` and `definition` (CONTRIBUTING.md). `createBot` only puts them together and starts and stops them. A test fails if a file logs under
+  two names. Events, commands, tips and settings reach a bot as before.
+- **Each log word means one thing** (`LOG_WORDS`, docs/telemetry.md): `refused` is Joystick saying no, the new `held`
+  is the bot choosing not to, `dropped` is on purpose, `lost` is by accident. Names that changed:
+
+| Was | Now |
+|---|---|
+| `control.link_sent` | `link.sent` |
+| `control.link_refused` | `link.held` (web control off, the asker may not have it, no whisper permission), `link.refused` (Joystick refused the whisper) |
+| `control.link_failed` | `link.failed` |
+| `send.message_dropped` (no connection) | `send.message_lost` (`reason: "no_connection"`) |
+| `outbox.message_dropped` (waited too long) | `send.message_lost` (`reason: "stale"`) |
+| — | `send.message_dropped` (`debug`: too many waiting) |
+| `gateway.token_refresh_refused` | `gateway.token_refresh_held` |
+| `gateway.token_save_refused` | `gateway.token_save_held` |
+| `gateway.connection_changed` | `install.connection_changed` |
+| `install.events_dropped` | `install.events_lost` |
+| `event.handler_misconfigured` | `tip.handler_misconfigured` |
+
+  `config.test_routes_enabled` is said when the bot starts.
+- **`onTick`, `onUninstall` and `onShutdown` failures are handled like every other handler's:** counted in the
+  heartbeat's `handler_errors` and the `bot.handler.errors` metric, and `onShutdown`'s is passed to `onError` too.
+- **Security:**
+  - Every answer carries `x-content-type-options: nosniff`.
+  - The installed page and the control page, which show a channel's control link, are never cached (`no-store`), send
+    no referrer, and can't be shown in another site's frame (`x-frame-options: DENY`, `frame-ancestors 'none'`).
+  - A token answer from Joystick without both an access token and a refresh token is refused: it was stored, replacing
+    a working install's tokens with nothing. An expiry that can't be read counts as now (refreshed early, never late).
+- `openDb` takes the bot's logger and reports an existing database file other users can read.
+
 ## 0.2.6
 
 - **Log levels and `LOG_LEVEL`.** A new `debug` level, below `info`, for routine successes: every event received

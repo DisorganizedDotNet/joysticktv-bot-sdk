@@ -1,6 +1,8 @@
 import { sdkLog, type Logger, type SdkLog } from "../telemetry/log";
 
 export type MessageKind = "tip" | "command" | "whisper";
+/** Why a message left the queue without being sent: it waited too long, or too many of its kind were waiting. */
+export type DropReason = "stale" | "too_many_commands" | "too_many_tips";
 /** `important`: never dropped when too many announcements are waiting (e.g. "Goal reached!"). */
 export type Outgoing = { kind: MessageKind; text: string; to?: string; important?: boolean };
 
@@ -31,6 +33,22 @@ export type Journal = {
   take(row: number, channelId: string, msg: Outgoing, at: number): boolean;
 };
 export type JournalPause = { until: number; down?: boolean };
+
+/** A message as the journal keeps it (the bot's `outgoing_messages` table). */
+export type JournalRow = { id: number; kind: string; text: string; recipient: string | null; important: boolean | null; at: number };
+
+/**
+ * Records a message that a transaction is about to queue, so a restart after the commit still says it. Not recorded
+ * (it then waits in memory only) if the journal can't take it: said here, and the message is still sent.
+ */
+export function recordOutgoing(journal: Journal, log: Logger | undefined, channelId: string, msg: Outgoing, at: number): number | undefined {
+  try {
+    return journal.add(channelId, msg, at);
+  } catch (e) {
+    log && sdkLog(log, "outbox").warn("journal_failed", "outgoing chat couldn't be recorded: it waits in memory only", { channel: channelId }, e);
+    return undefined;
+  }
+}
 export type OutboxOptions = {
   journal?: Journal;
   /**
@@ -39,6 +57,8 @@ export type OutboxOptions = {
    * without it each queue keeps its own.
    */
   journalPause?: JournalPause;
+  /** Told when a message has gone out. */
+  onSent?: (channelId: string, kind: MessageKind) => void;
   /** Whether a message for the channel could be sent right now. A message leaves the journal only when it can. */
   ready?: (channelId: string) => boolean;
   /** Timings and limits (the bot's tuning); any left out are the defaults above. */
@@ -71,16 +91,14 @@ export class Outbox {
     private maxCommands: number,
     private log?: Logger,
     /** Told when messages are dropped without being sent. */
-    private onDropped?: (reason: "stale" | "too_many_commands" | "too_many_tips", count: number) => void,
+    private onDropped?: (reason: DropReason, count: number, channelId: string) => void,
     private o: OutboxOptions = {},
   ) {
     this.out = log && sdkLog(log, "outbox");
-    this.sent = log && sdkLog(log, "send");
     this.pause = o.journalPause ?? { until: 0 };
   }
 
   private out?: SdkLog;
-  private sent?: SdkLog;
   private pause: JournalPause;
   /** Rows of messages that were dropped while the journal couldn't be touched: deleted as soon as it can be. */
   private leftBehind: { row: number; channelId: string; msg: Outgoing; at: number }[] = [];
@@ -152,6 +170,21 @@ export class Outbox {
    * Queues a message. `recorded`: it is already in the journal (written in the caller's own transaction, or read back
    * after a restart), under that row and with that queue time; nothing more is written for it.
    */
+  /**
+   * Queues what was waiting to go out for the channel when the bot last stopped (or when its connection was replaced),
+   * as `read` gives it from the journal. A journal that can't be read is said here; the channel works without it.
+   */
+  restore(channelId: string, read: () => JournalRow[]) {
+    let rows: JournalRow[];
+    try {
+      rows = read();
+    } catch (e) {
+      return this.out?.warn("restore_failed", "couldn't read back the chat that was waiting to go out", { channel: channelId }, e);
+    }
+    if (rows.length) this.out?.info("restored", `${rows.length} message(s) waiting to go out were picked up`, { channel: channelId, count: rows.length });
+    for (const r of rows)
+      this.enqueue(channelId, { kind: r.kind as Outgoing["kind"], text: r.text, ...(r.recipient ? { to: r.recipient } : {}), ...(r.important ? { important: true } : {}) }, { row: r.id, at: r.at });
+  }
   enqueue(channelId: string, msg: Outgoing, recorded?: { row?: number; at: number }) {
     let q = this.queues.get(channelId);
     if (!q) this.queues.set(channelId, (q = []));
@@ -161,7 +194,7 @@ export class Outbox {
     if (msg.kind === "command") {
       q.push(item);
       let waiting = q.filter((i) => i.msg.kind === "command").length;
-      while (waiting-- > this.maxCommands) (this.forget(channelId, q.splice(q.findIndex((i) => i.msg.kind === "command"), 1)[0]), this.onDropped?.("too_many_commands", 1));
+      while (waiting-- > this.maxCommands) (this.forget(channelId, q.splice(q.findIndex((i) => i.msg.kind === "command"), 1)[0]), this.onDropped?.("too_many_commands", 1, channelId));
     } else {
       const firstCommand = q.findIndex((i) => i.msg.kind === "command");
       if (firstCommand === -1) q.push(item);
@@ -169,7 +202,7 @@ export class Outbox {
       // A burst of tiny tips can't starve chat either: keep at most MAX_TIPS_WAITING announcements (whispers are never dropped).
       const droppable = (i: Queued) => i.msg.kind === "tip" && !i.msg.important;
       let tips = q.filter(droppable).length;
-      while (tips-- > (this.o.maxTipsWaiting ?? MAX_TIPS_WAITING)) (this.forget(channelId, q.splice(q.findIndex(droppable), 1)[0]), this.onDropped?.("too_many_tips", 1));
+      while (tips-- > (this.o.maxTipsWaiting ?? MAX_TIPS_WAITING)) (this.forget(channelId, q.splice(q.findIndex(droppable), 1)[0]), this.onDropped?.("too_many_tips", 1, channelId));
     }
     this.pump(channelId);
   }
@@ -215,14 +248,8 @@ export class Outbox {
       this.clearLeftBehind();
       let stale = 0;
       while (q.length && Date.now() - q[0]!.at > (this.o.maxWaitMs ?? MAX_WAIT_MS)) (this.forget(channelId, q.shift()), stale++); // too stale to say now
-      // Count only: a whisper's text can hold a control-page secret.
-      if (stale) {
-        this.onDropped?.("stale", stale);
-        const fields = { channel: channelId, count: stale };
-        const msg = "dropped messages that waited too long for the gateway";
-        if (this.out) this.out.warn("message_dropped", msg, fields);
-        else console.warn(JSON.stringify({ level: "warn", event: "outbox.message_dropped", ...fields, msg }));
-      }
+      // Counted and said by whoever made the queue (the bot's send log): never the text, which can hold a secret.
+      if (stale) this.onDropped?.("stale", stale, channelId);
       const item = q[0];
       if (!item) return;
       // Nothing leaves the journal until it can actually be sent: while the socket is away, what waits stays on disk.
@@ -253,7 +280,7 @@ export class Outbox {
       }
       this.lastSent.set(channelId, Date.now());
       // Never the text or the recipient: a whisper can hold a control-page secret.
-      this.sent?.debug(item.msg.kind === "whisper" ? "whisper_sent" : "message_sent", "sent", { channel: channelId, kind: item.msg.kind });
+      this.o.onSent?.(channelId, item.msg.kind);
       this.pump(channelId);
     }, wait);
     this.timers.set(channelId, timer);

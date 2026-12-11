@@ -2,7 +2,7 @@
 import { Elysia, t } from "elysia";
 import type { OAuth } from "../joystick/oauth";
 import type { Install, Store } from "../storage/store";
-import { sdkLogs, type Logger } from "../telemetry/log";
+import { sdkLog, type Logger } from "../telemetry/log";
 
 export function oauthRoutes(o: {
   oauth: OAuth;
@@ -14,8 +14,8 @@ export function oauthRoutes(o: {
   giveSecret: boolean;
 }) {
   const { installPath, callbackPath, installedPage } = o.paths;
-  const { oauth, store, log } = o;
-  const logs = sdkLogs(log);
+  const { oauth, store } = o;
+  const log = sdkLog(o.log, "install");
   return new Elysia()
     .get(installPath, ({ redirect }) => redirect(oauth.authorizeUrl(crypto.randomUUID())))
     .get(
@@ -31,14 +31,14 @@ export function oauthRoutes(o: {
           const install = store.installs.save(tokens);
           if (install.channelId) store.channels.setScope(install.channelId, tokens.scope);
           o.onInstalled(install);
-          logs.install.info("added", "installed", { install: install.id, channel: install.channelId ?? "unknown" });
+          log.info("added", "installed", { install: install.id, channel: install.channelId ?? "unknown" });
           if (!install.channelId) return redirect(installedPage);
           const row = store.channels.get(install.channelId);
           // The secret travels in the fragment, so it never reaches server logs.
           const secret = o.giveSecret ? `&k=${row.controlSecret}` : "";
           return redirect(`${installedPage}#c=${encodeURIComponent(install.channelId)}${secret}`);
         } catch (e) {
-          logs.install.error("add_failed", "install failed", {}, e);
+          log.error("add_failed", "install failed", {}, e);
           return redirect(`${installedPage}#error=exchange`);
         }
       },

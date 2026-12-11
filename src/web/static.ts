@@ -53,7 +53,8 @@ export function staticSite(dist: string | undefined, controlPage: string | null 
       }
       const file = await find(path === "/" ? "/index.html" : path);
       if (!file) return notFound();
-      set.headers["cache-control"] = cache(path);
+      // A page the server already marked (no-store, for one that shows a control link) keeps what it was given.
+      set.headers["cache-control"] ??= cache(path);
       return file;
     });
 }

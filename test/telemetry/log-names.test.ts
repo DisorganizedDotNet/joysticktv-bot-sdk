@@ -46,18 +46,31 @@ test("an SDK log is named group.name; a logger without debug skips debug lines i
   expect(() => sdkLog(old, "tip").debug("handled", "m")).not.toThrow();
 });
 
-// Every name the SDK writes, read from its source: `logs.<group>.<level>("<name>"` and the few written whole.
-test("every SDK log name is a known group, then an optional thing, then one of the known words", async () => {
+// Every name the SDK writes, read from its source. Each file logs under one group, declared once with
+// `sdkLog(log, "<group>")`; its lines are named "<group>.<name>". A few are written whole ("cloudfront.ranges_failed").
+async function sdkLogNames() {
   const names = new Set<string>();
+  const groupsByFile: Record<string, string[]> = {};
   for await (const file of new Glob("src/**/*.ts").scan(".")) {
+    if (file.endsWith("telemetry/log.ts")) continue;
     const src = await Bun.file(file).text();
-    for (const m of src.matchAll(/\b(?:logs\??\.(\w+)|out\??|sent\??|sdkLog\([^)]*"(\w+)"\))\.(?:debug|info|warn|error)\(\s*"([a-z_]+)"/g)) {
-      const group = m[1] ?? m[2] ?? (m[0].startsWith("sent") ? "send" : "outbox");
-      names.add(`${group}.${m[3]}`);
-    }
-    for (const m of src.matchAll(/(?<!rt\.)\blog\.(?:debug|info|warn|error)\(\s*"([a-z_]+\.[a-z_.]+)"/g)) names.add(m[1]!);
+    const groups = [...new Set([...src.matchAll(/sdkLog\(.*?,\s*"(\w+)"\)/g)].map((m) => m[1]!))];
+    if (groups.length) groupsByFile[file] = groups;
+    if (groups.length === 1) for (const m of src.matchAll(/\.(?:debug|info|warn|error)\(\s*"([a-z_]+)"/g)) names.add(`${groups[0]}.${m[1]}`);
+    for (const m of src.matchAll(/(?<!rt\.)\blog\??\.(?:debug|info|warn|error)\(\s*"([a-z_]+\.[a-z_.]+)"/g)) names.add(m[1]!);
     for (const m of src.matchAll(/event: "([a-z_]+\.[a-z_]+)"/g)) names.add(m[1]!);
   }
+  return { names, groupsByFile };
+}
+
+test("each file logs under one group", async () => {
+  const { groupsByFile } = await sdkLogNames();
+  expect(Object.entries(groupsByFile).filter(([, g]) => g.length > 1)).toEqual([]);
+  expect(Object.keys(groupsByFile).length).toBeGreaterThan(12);
+});
+
+test("every SDK log name is a known group, then an optional thing, then one of the known words", async () => {
+  const { names } = await sdkLogNames();
   expect(names.size).toBeGreaterThan(80);
   const words = `(?:${LOG_WORDS.join("|")})`;
   const shape = new RegExp(`^(?:${LOG_GROUPS.join("|")})\\.(?:[a-z]+(?:_[a-z]+)*_)?${words}$`);

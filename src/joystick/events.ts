@@ -260,3 +260,21 @@ export function parseStreamEvent(ev: any): StreamEvent | null {
   const username = data.who ?? data.username ?? data.by_user ?? data.follower ?? data.subscriber ?? fromText;
   return { type, eventId: eventId(ev), channelId: String(channelId), username: username ? String(username) : undefined, data, text: ev.text };
 }
+
+/** An event's type as Joystick names it, cut short ("unknown" if it has none): safe for a log line or a span. */
+export const eventType = (ev: any): string => String(ev?.type ?? ev?.event ?? "unknown").slice(0, 40);
+
+/** A value's shape: field names and value types (`string(5)`), never the values. */
+const shapeOf = (v: unknown, depth = 0): unknown => {
+  if (v === null || v === undefined) return v;
+  if (Array.isArray(v)) return depth > 3 ? "array" : v.slice(0, 3).map((x) => shapeOf(x, depth + 1));
+  if (typeof v === "object") return depth > 3 ? "object" : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, shapeOf(x, depth + 1)]));
+  if (typeof v === "string") return `string(${v.length})`;
+  return typeof v;
+};
+
+/**
+ * An event's shape, for logs: which fields Joystick sent and their types, without a username, chat text or tip
+ * message ever reaching a log line.
+ */
+export const eventShape = (ev: any) => ({ type: ev?.type ?? ev?.event, text: shapeOf(ev?.text), data: shapeOf(ev?.data ?? ev?.metadata) });
