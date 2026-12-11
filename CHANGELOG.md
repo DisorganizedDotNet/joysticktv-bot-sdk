@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+
+- `rt.installedChannels()`: every channel the bot is installed in, so a bot needn't read the install table itself.
+- `rt.grantedScopes(channelId)`: the scopes the streamer granted (null when Joystick didn't say), for a bot asking for
+  an optional scope (as `rt.canWhisper` does for whispers).
+
 ## 0.6.1
 
 - Removing the bot ends the channel's stream before forgetting who was watching, so `onStreamEnd` still sees

@@ -155,6 +155,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
     uninstall: (channelId) => installs.uninstall(channelId),
     whisper: (channelId, username, text) => send.whisper(channelId, username, text),
     isInstalled: (channelId) => !!store.installs.byChannel(channelId),
+    installedChannels: () => [...new Set(store.installs.all().flatMap((i) => (i.channelId ? [i.channelId] : [])))],
     liveNow: (channelId) => live.now(channelId),
     streams: { current: (channelId) => streams.current(channelId), forActivity: (channelId) => streams.forActivity(channelId) },
     presence: {
@@ -171,6 +172,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
     },
     streamerName: (channelId) => store.channels.find(channelId)?.streamerName ?? null,
     canWhisper: (channelId) => hasWhisper(rt, channelId),
+    grantedScopes: (channelId) => store.channels.find(channelId)?.scope?.split(/\s+/).filter(Boolean) ?? null,
     isPaused: (channelId) => !!store.channels.find(channelId)?.paused,
     installEpoch: (channelId) => {
       // Only for an installed channel: reading the secret makes the channel's row, never for a made-up id.
