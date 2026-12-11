@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.2
+
+- **`rt.downtime()` is known from the moment the bot is created**, not only after `start()`: `from` when the last run was
+  last seen alive, `to` when this one was created, null on the very first run. The bot decides what counts as a quick
+  restart (`tuning.downtimeMs` is gone).
+- **`testBot`'s `live(true | false)` acts as Joystick's stream status really does**: it starts or ends the stream
+  (`onStreamStart`, `onStreamEnd`) and calls `onLiveStatus`, where it only set the flag. `advance()` records the bot as
+  alive, as the running bot does every second, so a test of a restart sees its downtime.
+
 ## 0.4.1
 
 - **The owner's name is learned from Joystick's older chat shape too.** `ChatMessage` names no streamer and only marks

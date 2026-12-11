@@ -48,34 +48,38 @@ test("the install epoch changes with a reinstall or a replaced secret, and is nu
   expect(t.bot.rt.installEpoch(t.CHANNEL)).not.toBe(first);
 });
 
-test("downtime: how long the bot was down before this run, from when the last run was seen alive", () => {
+test("downtime: from when the last run was last seen alive to when this one was created; null on the very first run", () => {
   const path = join(tmpdir(), `downtime-${crypto.randomUUID()}.sqlite`);
   let now = 1_000_000;
   const clock = { now: () => now };
   const make = () => createBot({ info, scopes: [], ...minimalCommands } as any, { clock, config: { dbPath: path, publicUrl: "http://localhost", port: 0 }, logSink: () => {} });
-  const exit = () => {};
   try {
     const a = make();
+    expect(a.rt.downtime()).toBeNull(); // the very first run
     a.start();
-    expect(a.rt.downtime()).toBeNull(); // the first run
-    a.stop();
+    now += 2000;
+    a.stop(); // a clean stop records when it was last alive... as does the running bot every second
+    a.rt.store.meta.set("last_alive_at", now);
     a.db.$client.close();
     now += 60_000; // down a minute
     const b = make();
-    b.start();
-    expect(b.rt.downtime()).toEqual({ from: 1_000_000, to: 1_060_000 });
-    b.stop();
+    expect(b.rt.downtime()).toEqual({ from: 1_002_000, to: 1_062_000 });
     b.db.$client.close();
-    now += 1000; // a quick restart
-    const c = make();
-    c.start();
-    expect(c.rt.downtime()).toBeNull();
-    c.stop();
-    c.db.$client.close();
-    void exit;
   } finally {
     for (const f of [path, `${path}-wal`, `${path}-shm`]) rmSync(f, { force: true });
   }
+});
+
+test("testBot: live() acts as Joystick's stream status (streams start and end), and advance() keeps the bot alive", () => {
+  const ends: number[] = [];
+  const t = testBot((o: BotOptions) => createBot({ info, scopes: [], ...minimalCommands, onStreamEnd: (_c: unknown, s: { number: number }) => void ends.push(s.number) } as any, { ...o, logSink: () => {} }));
+  t.install();
+  t.live(true);
+  expect(t.bot.rt.streams.current(t.CHANNEL)).toMatchObject({ number: 1, endedAt: null });
+  t.advance(60);
+  t.live(false);
+  expect(ends).toEqual([1]);
+  expect(t.bot.rt.store.meta.get("last_alive_at")).toBe(t.bot.rt.clock.now());
 });
 
 test("startTelemetry does nothing without an endpoint, and can be turned off", async () => {

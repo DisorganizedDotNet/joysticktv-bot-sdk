@@ -99,8 +99,6 @@ export type Tuning = {
   heartbeatMs: number;
   /** How often the bot records that it is alive, so the next run knows how long it was down (`rt.downtime()`). */
   aliveEveryMs: number;
-  /** A gap since the last run shorter than this is a quick restart, not downtime (`rt.downtime()` is null). */
-  downtimeMs: number;
   /** How long `onShutdown` may take before the process exits anyway. */
   shutdownHookMs: number;
   /** At shutdown, how long running handlers and queued chat get to finish. */
@@ -175,7 +173,6 @@ export const DEFAULT_TUNING: Readonly<Tuning> = Object.freeze({
 
   heartbeatMs: 60_000,
   aliveEveryMs: 1000,
-  downtimeMs: 5000,
   shutdownHookMs: 5000,
   shutdownDrainMs: 3000,
   serverStopWaitMs: 500,
