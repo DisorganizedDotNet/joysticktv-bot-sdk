@@ -16,7 +16,9 @@ SDK does the rest:
 - **The gateway.** Keeps the connection to Joystick open, reconnects when it drops, and turns its events into tips,
   chat messages, edited messages, viewers arriving or leaving, and stream starts and ends. Every other event Joystick
   sends (follows, subscriptions, tip goals, and whatever it adds next) reaches `onStreamEvent` with its data.
-- **Tips.** Stored before your handler runs, handled all-or-nothing and retried if it fails. What a viewer typed
+- **Tips.** Stored before your handler runs and retried if it fails. An `onTip` that doesn't return a promise runs
+  all-or-nothing: what it writes and the chat it queues are undone if it throws. An async one can't be made atomic, so
+  it must be safe to run twice. What a viewer typed
   after `!tip <amount>` isn't in Joystick's tip event; with `typedTipMessages` the SDK pairs the tip with the viewer's
   own chat line so `tip.message` has it ([docs/migrations.md](docs/migrations.md)).
 - **Streams.** Knows whether each channel is live (Joystick's start and end events, and its stream status every
@@ -25,12 +27,13 @@ SDK does the rest:
   or end the bot missed is caught up from the stream status. `rt.isStreamer(channelId, username)` tells the channel's
   owner.
 - **Commands.** Matches messages to your commands (any trigger: `!points`, `!points board`, `?q`), checks who may run
-  each (the channel's owner is whoever Joystick names as its streamer, never just someone with a streamer badge), parses typed arguments, and calls your handler. The commands are all yours; help and the overlay and control
-  links are helpers you offer under whatever command you like ([docs/commands.md](docs/commands.md)).
+  each (the channel's owner is whoever Joystick names as its streamer, never just someone with a streamer badge),
+  parses typed arguments, and calls your handler. The commands are all yours; help and the overlay and control links
+  are helpers you offer under whatever command you like ([docs/commands.md](docs/commands.md)).
 - **Protection.** Per-viewer cooldowns, per-channel limits, blocked viewers, a pause switch, safe handling of viewer
-  text, and paced outgoing chat. An event delivered twice is acted on once, and a message that isn't public is never
-  answered in public chat.
-- **Joystick's REST API.** One typed method per documented endpoint: `rt.joystick(channelId).moderation.mute(id)`,
+  text, and paced outgoing chat. A chat message, tip or stream event delivered twice is acted on once (edited messages
+  and viewers arriving or leaving aren't checked), and a message that isn't public is never answered in public chat.
+- **Joystick's REST API.** One typed method per documented endpoint: `rt.joystick(channelId).moderation.mute(messageId)`,
   `.tipMenus.list()`, `.followers()`, `.stream.update({ … })`.
 - **Streamer controls (optional).** Settings, pause, blocked viewers and your own actions, reachable over an HTTP API
   behind a secret per channel (for your control page, or a Discord bot), as chat commands, or in process
@@ -74,14 +77,14 @@ The bot reads its settings from the environment:
 | `JOYSTICK_CLIENT_ID`, `JOYSTICK_CLIENT_SECRET` | From the bot's application page on Joystick |
 | `PUBLIC_URL` | Where the bot is reachable. Set the application's redirect URL to `<PUBLIC_URL>/callback` |
 | `PORT` | Port to listen on (default 3000) |
-| `HOST` | Address to listen on, as an address, not a name (default: every interface). With the test routes on it is this machine only (`127.0.0.1` or `::1`), so they can't be reached through a container's published port |
+| `HOST` | Address to listen on: an address, or `localhost`, which means `127.0.0.1` (default: every interface). With the test routes on it is this machine only (`127.0.0.1` or `::1`), so they can't be reached through a container's published port |
 | `DB_PATH` | The SQLite file (default `<slug>.sqlite`) |
 | `MAX_REQUEST_BODY_BYTES` | Largest request body the web server reads, for every route including your own (default 65536) |
 | `GATEWAY_CONNECTIONS` | `per-install` (default): one gateway connection per installed channel. `single`: one connection for the whole bot, as Joystick's docs describe. See "Connections" below before turning it on |
 | `SEND_INTERVAL_MS`, `SEND_QUEUE_MAX` | Pacing of outgoing chat per channel (default one message per 2000 ms, 5 command replies waiting) |
 | `API_REQUESTS_PER_MINUTE` | Web requests allowed per visitor (default 240) |
 | `LOG_LEVEL` | The lowest level logged: `debug`, `info` (default), `warn` or `error`. `debug` adds a line for each routine success: every event received (its field names and value types, never values), tip handled, command run, message sent ([docs/telemetry.md](docs/telemetry.md#logs)) |
-| `ENABLE_TEST_ROUTES` | `true` adds routes that fake tips and chat. The server then answers this machine only, and it is refused unless `PUBLIC_URL` is a local address |
+| `ENABLE_TEST_ROUTES` | `true` adds routes that fake tips and chat. The server then answers this machine only, and it is refused unless `PUBLIC_URL` is this machine (`localhost`, `127.0.0.1`, `::1`) or a `.localhost` or `.test` name |
 | `JOYSTICK_API_URL`, `JOYSTICK_AUTHORIZE_URL`, `JOYSTICK_GATEWAY_URL`, `INSTALL_PATH`, `CALLBACK_PATH`, `INSTALLED_PAGE`, `HEALTH_PATH` | Joystick's addresses and the bot's own install and health paths ([docs/tuning.md](docs/tuning.md)) |
 
 The bot keeps its data in one SQLite file. The SDK creates and updates its own tables there; a bot's own tables are
@@ -133,7 +136,7 @@ bun add @disorganizeddotnet/joysticktv-bot-sdk
 ```
 
 On your own machine the token is a classic personal access token with `read:packages`. In GitHub Actions it is the
-workflow's own `GITHUB_TOKEN` (with `packages: read`), once the package's settings give that repository access.
+workflow's own `GITHUB_TOKEN` (with `packages: read`). The package is public, so any repository's token can read it.
 
 The SDK expects these alongside it (Bun installs them for you; with automatic peer installs off, add them yourself):
 `drizzle-orm`, `elysia`, `@opentelemetry/api` and `@openfeature/server-sdk`. A bot that uses the SDK's site pages
