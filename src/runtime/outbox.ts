@@ -31,6 +31,22 @@ export type Journal = {
   take(row: number, channelId: string, msg: Outgoing, at: number): boolean;
 };
 export type JournalPause = { until: number; down?: boolean };
+
+/** A message as the journal keeps it (the bot's `outgoing_messages` table). */
+export type JournalRow = { id: number; kind: string; text: string; recipient: string | null; important: boolean | null; at: number };
+
+/**
+ * Records a message that a transaction is about to queue, so a restart after the commit still says it. Not recorded
+ * (it then waits in memory only) if the journal can't take it: said here, and the message is still sent.
+ */
+export function recordOutgoing(journal: Journal, log: Logger | undefined, channelId: string, msg: Outgoing, at: number): number | undefined {
+  try {
+    return journal.add(channelId, msg, at);
+  } catch (e) {
+    log && sdkLog(log, "outbox").warn("journal_failed", "outgoing chat couldn't be recorded: it waits in memory only", { channel: channelId }, e);
+    return undefined;
+  }
+}
 export type OutboxOptions = {
   journal?: Journal;
   /**
@@ -75,12 +91,10 @@ export class Outbox {
     private o: OutboxOptions = {},
   ) {
     this.out = log && sdkLog(log, "outbox");
-    this.sent = log && sdkLog(log, "send");
     this.pause = o.journalPause ?? { until: 0 };
   }
 
   private out?: SdkLog;
-  private sent?: SdkLog;
   private pause: JournalPause;
   /** Rows of messages that were dropped while the journal couldn't be touched: deleted as soon as it can be. */
   private leftBehind: { row: number; channelId: string; msg: Outgoing; at: number }[] = [];
@@ -152,6 +166,21 @@ export class Outbox {
    * Queues a message. `recorded`: it is already in the journal (written in the caller's own transaction, or read back
    * after a restart), under that row and with that queue time; nothing more is written for it.
    */
+  /**
+   * Queues what was waiting to go out for the channel when the bot last stopped (or when its connection was replaced),
+   * as `read` gives it from the journal. A journal that can't be read is said here; the channel works without it.
+   */
+  restore(channelId: string, read: () => JournalRow[]) {
+    let rows: JournalRow[];
+    try {
+      rows = read();
+    } catch (e) {
+      return this.out?.warn("restore_failed", "couldn't read back the chat that was waiting to go out", { channel: channelId }, e);
+    }
+    if (rows.length) this.out?.info("restored", `${rows.length} message(s) waiting to go out were picked up`, { channel: channelId, count: rows.length });
+    for (const r of rows)
+      this.enqueue(channelId, { kind: r.kind as Outgoing["kind"], text: r.text, ...(r.recipient ? { to: r.recipient } : {}), ...(r.important ? { important: true } : {}) }, { row: r.id, at: r.at });
+  }
   enqueue(channelId: string, msg: Outgoing, recorded?: { row?: number; at: number }) {
     let q = this.queues.get(channelId);
     if (!q) this.queues.set(channelId, (q = []));
@@ -253,7 +282,8 @@ export class Outbox {
       }
       this.lastSent.set(channelId, Date.now());
       // Never the text or the recipient: a whisper can hold a control-page secret.
-      this.sent?.debug(item.msg.kind === "whisper" ? "whisper_sent" : "message_sent", "sent", { channel: channelId, kind: item.msg.kind });
+      if (item.msg.kind === "whisper") this.out?.debug("whisper_sent", "whisper sent", { channel: channelId });
+      else this.out?.debug("message_sent", "message sent", { channel: channelId, kind: item.msg.kind });
       this.pump(channelId);
     }, wait);
     this.timers.set(channelId, timer);

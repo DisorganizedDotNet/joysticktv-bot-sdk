@@ -166,8 +166,3 @@ export function sdkLog(log: Logger, group: LogGroup): SdkLog {
   };
 }
 
-/** Every group's `SdkLog` over one logger: `logs.tip.warn("removed", …)` writes `tip.removed`. */
-export type SdkLogs = Record<LogGroup, SdkLog>;
-export function sdkLogs(log: Logger): SdkLogs {
-  return Object.fromEntries(LOG_GROUPS.map((g) => [g, sdkLog(log, g)])) as SdkLogs;
-}

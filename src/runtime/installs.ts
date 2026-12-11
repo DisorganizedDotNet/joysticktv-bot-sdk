@@ -5,7 +5,7 @@ import { Gateway } from "../joystick/gateway";
 import { tokenScope, type OAuth } from "../joystick/oauth";
 import type { Tuning } from "./tuning";
 import type { Install, Store } from "../storage/store";
-import { sdkLogs, type Logger } from "../telemetry/log";
+import { sdkLog, type Logger } from "../telemetry/log";
 import type { Metrics } from "../telemetry/metrics";
 import type { BotConfig } from "./config";
 import { Outbox, type Journal, type JournalPause, type Outgoing } from "./outbox";
@@ -40,7 +40,7 @@ const asAction = (channelId: string, msg: Outgoing) =>
 
 export function createInstalls(o: InstallsOptions) {
   const { store, oauth, config, log, metrics } = o;
-  const logs = sdkLogs(log);
+  const say = sdkLog(log, "install");
   const gateways = new Map<number, Gateway>();
   const outboxes = new Map<Gateway, Outbox>();
   const byChannel = new Map<string, Gateway>();
@@ -76,7 +76,7 @@ export function createInstalls(o: InstallsOptions) {
     carrier = next;
     if (!next) return;
     next.openSocket();
-    if (why) logs.gateway.info("connection_changed", `the bot's connection moved to another install: ${why}`, { install: installOf.get(next) });
+    if (why) say.info("connection_changed", `the bot's connection moved to another install: ${why}`, { install: installOf.get(next) });
   }
   /** The install after `after` (or the first), going round. */
   function nextCarrier(after?: Gateway): Gateway | undefined {
@@ -134,7 +134,7 @@ export function createInstalls(o: InstallsOptions) {
     }
     byChannel.delete(channelId);
     uninstallAsked.delete(channelId);
-    logs.install.info("removed", `install removed: ${why}`, { channel: channelId, installs: rows.map((i) => i.id).join(",") });
+    say.info("removed", `install removed: ${why}`, { channel: channelId, installs: rows.map((i) => i.id).join(",") });
     o.onClosed(channelId);
     o.onGone(channelId);
   }
@@ -152,7 +152,7 @@ export function createInstalls(o: InstallsOptions) {
       const [access, refresh] = await Promise.all([oauth.introspect(install.accessToken), oauth.introspect(install.refreshToken)]);
       if (access.active || refresh.active) return;
     } catch (e) {
-      return logs.install.warn("validity_check_failed", "couldn't ask Joystick whether the install is still valid", { channel: channelId }, e);
+      return say.warn("validity_check_failed", "couldn't ask Joystick whether the install is still valid", { channel: channelId }, e);
     }
     remove(channelId, "token no longer valid");
   }
@@ -172,7 +172,7 @@ export function createInstalls(o: InstallsOptions) {
             const row = store.installs.all().find((i) => i.id === install.id);
             if (row) start(row);
           } catch (e) {
-            logs.install.error("start_failed", "couldn't start an install's connection after its token refresh", { install: install.id }, e);
+            say.error("start_failed", "couldn't start an install's connection after its token refresh", { install: install.id }, e);
           }
         });
       return;
@@ -242,7 +242,7 @@ export function createInstalls(o: InstallsOptions) {
         outboxes.delete(gw);
         for (const [ch, g] of byChannel) if (g === gw) (byChannel.delete(ch), o.onClosed(ch));
         gone(gw, "its install was revoked");
-        logs.install.info("revocation_received", "access revoked; tokens deleted", { install: install.id, channel: install.channelId ?? undefined });
+        say.info("revocation_received", "access revoked; tokens deleted", { install: install.id, channel: install.channelId ?? undefined });
         if (install.channelId && !store.installs.byChannel(install.channelId)) o.onGone(install.channelId);
       },
       onScope: (scope) => install.channelId && store.channels.setScope(install.channelId, scope),
@@ -262,17 +262,11 @@ export function createInstalls(o: InstallsOptions) {
       retryMs: o.tuning.outboxRetryMs,
     });
     outboxes.set(gw, box);
-    if (single && !install.channelId) logs.install.warn("events_dropped", "this install's token doesn't name its channel: with one connection for the whole bot, its events can't be told apart and are not handled", { install: install.id });
+    if (single && !install.channelId) say.warn("events_dropped", "this install's token doesn't name its channel: with one connection for the whole bot, its events can't be told apart and are not handled", { install: install.id });
     if (install.channelId) {
+      const channelId = install.channelId;
       // What was waiting to go out when the bot last stopped (or when this channel's connection was replaced).
-      try {
-        const waiting = store.outgoing.forChannel(install.channelId);
-        if (waiting.length) logs.outbox.info("restored", `${waiting.length} message(s) waiting to go out were picked up`, { channel: install.channelId, count: waiting.length });
-        for (const r of waiting)
-          box.enqueue(install.channelId, { kind: r.kind as Outgoing["kind"], text: r.text, ...(r.recipient ? { to: r.recipient } : {}), ...(r.important ? { important: true } : {}) }, { row: r.id, at: r.at });
-      } catch (e) {
-        logs.outbox.warn("restore_failed", "couldn't read back the chat that was waiting to go out", { channel: install.channelId }, e);
-      }
+      box.restore(channelId, () => store.outgoing.forChannel(channelId));
       byChannel.set(install.channelId, gw);
       // Neither of these may keep the connection from starting: a gateway that is registered but never started is a
       // channel that stays dark, and in single-connection mode it could be the one carrying the whole bot.
@@ -280,10 +274,9 @@ export function createInstalls(o: InstallsOptions) {
         try {
           fn();
         } catch (e) {
-          logs.install.error("setup_failed", `part of an install's set-up failed (${what}); its connection is started anyway`, { install: install.id, channel: install.channelId }, e);
+          say.error("setup_failed", `part of an install's set-up failed (${what}); its connection is started anyway`, { install: install.id, channel: install.channelId }, e);
         }
       };
-      const channelId = install.channelId;
       setUp("recording its permissions", () => {
         const scope = tokenScope(install.accessToken);
         if (scope) store.channels.setScope(channelId, scope);
@@ -294,7 +287,7 @@ export function createInstalls(o: InstallsOptions) {
     // without a connection.
     if (single && (!carrier || !installOf.has(carrier))) carry(gw);
     gw.start();
-    logs.install.info("started", "install's connection started", { install: install.id, ...(install.channelId ? { channel: install.channelId } : {}) });
+    say.info("started", "install's connection started", { install: install.id, ...(install.channelId ? { channel: install.channelId } : {}) });
   }
 
   return {
@@ -325,7 +318,7 @@ export function createInstalls(o: InstallsOptions) {
         await oauth.revoke(install.refreshToken);
       } catch (e) {
         // The tokens are deleted here either way: without them the bot can't act for the channel again.
-        logs.install.warn("revoke_failed", "couldn't end the install at Joystick", { channel: channelId }, e);
+        say.warn("revoke_failed", "couldn't end the install at Joystick", { channel: channelId }, e);
       }
       remove(channelId, "uninstalled by the bot");
       return true;

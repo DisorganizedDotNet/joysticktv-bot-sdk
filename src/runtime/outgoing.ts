@@ -1,0 +1,110 @@
+// What the bot says: chat goes to the channel's paced queue (the outbox), whispers go through Joystick's REST API, and
+// chat queued inside a database transaction is held back until that transaction has committed.
+import type { JoystickApi } from "../joystick/http";
+import type { Database } from "bun:sqlite";
+import type { Store } from "../storage/store";
+import { sdkLog, type Logger } from "../telemetry/log";
+import { WHISPER_SCOPE } from "./links";
+import { recordOutgoing, type Outgoing } from "./outbox";
+import { chatSafe } from "./safety/safe-text";
+import type { Sender } from "./types";
+
+export type OutgoingChat = ReturnType<typeof createOutgoing>;
+
+export function createOutgoing(o: {
+  store: Store;
+  /** The bot's database: chat queued inside one of its transactions waits for the commit. */
+  db: { $client: Database };
+  log: Logger;
+  /** Hands a message to the channel's queue; false when the channel has no connection. */
+  send(channelId: string, msg: Outgoing, recorded?: { row?: number; at: number }): boolean;
+  /** Replaces the queues (tests): messages go here instead, still held back by transactions. */
+  sender?: Sender;
+  /** Joystick's REST API, for whispers. */
+  api(): JoystickApi;
+}) {
+  const { store, db } = o;
+  const log = sdkLog(o.log, "send");
+  const journal = { add: (channelId: string, msg: Outgoing, at: number) => store.outgoing.add(channelId, msg, at), take: (row: number, channelId: string, msg: Outgoing, at: number) => store.outgoing.take(row, channelId, msg, at) };
+
+  /** Hands a message to the channel's queue. `recorded`: it is already in the database (see below). */
+  const queue = (channelId: string, msg: Outgoing, recorded?: { row?: number; at: number }) => {
+    if (o.send(channelId, msg, recorded)) return;
+    // Never log the text: it can carry viewer names, viewer text or a control secret.
+    log.warn("message_dropped", "no gateway for channel; dropped a message", { channel: channelId, kind: msg.kind });
+    if (recorded?.row !== undefined) {
+      try {
+        store.outgoing.take(recorded.row, channelId, msg, recorded.at);
+      } catch {}
+    }
+  };
+  const deliver: Sender = o.sender ?? ((channelId, msg) => queue(channelId, msg));
+
+  // Chat queued while `atomically` runs is held back until the database work has committed, and dropped if it didn't.
+  // One list per nested call: an inner one that succeeds hands its messages to the outer, which may still fail.
+  //
+  // Each such message is written to the database inside that same transaction. So "the tip was counted" and "its
+  // thank-you is waiting to go out" are saved together or not at all: a bot that stops right after the commit still
+  // says it after the restart, and one that rolls back says nothing.
+  const held: (() => void)[][] = [];
+  const sender: Sender = (channelId, msg) => {
+    const current = held.at(-1);
+    if (!current) return deliver(channelId, msg);
+    if (o.sender) return void current.push(() => deliver(channelId, msg));
+    const at = Date.now();
+    const row = recordOutgoing(journal, o.log, channelId, msg, at);
+    current.push(() => queue(channelId, msg, { row, at }));
+  };
+
+  /**
+   * Runs `fn` in one database transaction, holding back the chat it queues. If it throws, nothing it wrote is kept and
+   * nothing it said goes out, so it can be run again.
+   *
+   * The transaction takes the database's write lock at the start (BEGIN IMMEDIATE), so nothing else can write between
+   * what `fn` reads and what it writes; a write through any other connection to the same file fails while it runs.
+   * Called inside itself, and for a handler's own `db.transaction`, it nests as a savepoint.
+   */
+  function atomically(fn: () => void) {
+    const mine: (() => void)[] = [];
+    const outer = held.at(-1);
+    held.push(mine);
+    try {
+      const tx = db.$client.transaction(fn);
+      if (outer) tx();
+      else tx.immediate();
+    } finally {
+      held.pop();
+    }
+    if (outer) return void outer.push(...mine);
+    for (const send of mine) {
+      try {
+        send();
+      } catch (e) {
+        // The database work is committed: a message that couldn't be queued must not undo it or stop the others.
+        log.error("queue_failed", "a chat message couldn't be queued", {}, e);
+      }
+    }
+  }
+
+  return {
+    sender,
+    atomically,
+    /** Whispers through the REST API: Joystick refuses public bot messages that link to a domain it hasn't allowed, but delivers whispers. */
+    async whisper(channelId: string, username: string, text: string): Promise<boolean> {
+      if (!store.channels.find(channelId)?.scope?.split(/\s+/).includes(WHISPER_SCOPE)) return false;
+      try {
+        const answer = await o.api()<{ sent?: unknown } | null>(channelId, "POST", "/chat/whispers", { username, text: chatSafe(text) });
+        // Joystick can accept the request and still not deliver the whisper. That is not "sent".
+        if (answer?.sent === false) {
+          log.warn("whisper_failed", "Joystick did not send the whisper", { channel: channelId, detail: "sent: false" });
+          return false;
+        }
+        return true;
+      } catch (e) {
+        // Never log the text or the name: the text can hold a link or a secret.
+        log.warn("whisper_failed", "whisper failed", { channel: channelId, detail: e instanceof Error ? e.message.slice(0, 200) : "error" });
+        return false;
+      }
+    },
+  };
+}

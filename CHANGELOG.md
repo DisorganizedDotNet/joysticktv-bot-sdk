@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.7
+
+- **The runtime is one module per part of the bot**, and each module logs under one name: `dispatch` (every event),
+  `tips`, `chat`, `links`, `handlers`, `outgoing`, `outbox`, `installs`, `live`, `cleanup`, `config` and `definition`
+  (CONTRIBUTING.md). `createBot` only puts them together and starts and stops them. A test fails if a file logs under
+  two names. Events, commands, tips and settings reach a bot as before.
+- **Names that moved with their code:** `send.message_sent` and `send.whisper_sent` are `outbox.message_sent` and
+  `outbox.whisper_sent`; `gateway.connection_changed` is `install.connection_changed`; `event.handler_misconfigured`
+  is `tip.handler_misconfigured`. `config.test_routes_enabled` is said when the bot starts.
+- **`onTick`, `onUninstall` and `onShutdown` failures are handled like every other handler's:** counted in the
+  heartbeat's `handler_errors` and the `bot.handler.errors` metric, and `onShutdown`'s is passed to `onError` too.
+- **Security:**
+  - Every answer carries `x-content-type-options: nosniff`.
+  - The installed page and the control page, which show a channel's control link, are never cached (`no-store`), send
+    no referrer, and can't be shown in another site's frame (`x-frame-options: DENY`, `frame-ancestors 'none'`).
+  - A token answer from Joystick without both an access token and a refresh token is refused: it was stored, replacing
+    a working install's tokens with nothing. An expiry that can't be read counts as now (refreshed early, never late).
+- `openDb` takes the bot's logger and reports an existing database file other users can read.
+
 ## 0.2.6
 
 - **Log levels and `LOG_LEVEL`.** A new `debug` level, below `info`, for routine successes: every event received

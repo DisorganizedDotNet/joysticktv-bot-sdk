@@ -9,7 +9,7 @@ import type { SettingsSchema } from "../runtime/settings";
 import type { BotDefinition, Runtime } from "../runtime/types";
 import type { Install, Store } from "../storage/store";
 import type { ErrorHook } from "../telemetry/errors";
-import { sdkLogs, type Logger } from "../telemetry/log";
+import { sdkLog, type Logger } from "../telemetry/log";
 import type { Metrics } from "../telemetry/metrics";
 import { SpanKind, withSpan } from "../telemetry/tracing";
 import type { ControlCore } from "../runtime/control";
@@ -105,7 +105,7 @@ export function coarseKey(address: unknown): string {
 
 export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
   const { def, rt, config, log } = o;
-  const logs = sdkLogs(log);
+  const logs = { web: sdkLog(log, "web") };
   const handleEvent = o.handleEvent;
   const apiLimiter = new WindowLimiter(o.tuning.webRateWindowMs, o.clock, o.tuning.limiterMaxKeys);
   // The address the per-visitor rate limit counts. By default that's whoever opened the connection; a bot behind a
@@ -169,9 +169,19 @@ export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
     })
     .onRequest(({ request, server, set }) => {
       const path = new URL(request.url).pathname;
+      // Browsers take every answer as the type it says it is, never a guess from its content.
+      set.headers["x-content-type-options"] = "nosniff";
       // The install pages redirect with a channel's secret in the address: never kept by a cache in front of the bot and
       // replayed to someone else. (The control API says so itself.)
       if (path === config.callbackPath || path === config.installPath) set.headers["cache-control"] = "no-store";
+      // The pages that show a channel's control link (the installed page, the control page) are never cached, never
+      // send a referrer, and are never shown inside another site's frame, where a click could be borrowed.
+      if (path === config.installedPage || path === o.control?.options.page) {
+        set.headers["cache-control"] = "no-store";
+        set.headers["referrer-policy"] = "no-referrer";
+        set.headers["x-frame-options"] = "DENY";
+        set.headers["content-security-policy"] = "frame-ancestors 'none'";
+      }
       // Every request is rate limited per IP except built site files (scripts, styles, images), so pages that
       // do work per request (e.g. a public card or year page) can't be hammered either.
       // Only real asset locations are exempt (the site's hashed-asset folder /_astro/ and top-level files like
@@ -198,7 +208,6 @@ export function createServer<S extends SettingsSchema>(o: ServerOptions<S>) {
   if (def.routes) app.use(def.routes(rt));
 
   if (config.enableTestRoutes) {
-    logs.config.warn("test_routes_enabled", "test routes enabled: POST /api/test/tip, /api/test/chat");
     app
       .post(
         "/api/test/tip",

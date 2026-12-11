@@ -93,10 +93,15 @@ export function createOAuth(config: OAuthConfig, scopes: string[], fetchImpl: Fe
     });
     if (!res.ok) throw new TokenError(res.status, await res.text());
     const j: any = await res.json();
+    // An answer without both tokens is not a success: storing it would replace a working install's tokens with
+    // nothing. Only the fact goes in the message: Joystick's answer can hold tokens.
+    if (typeof j?.access_token !== "string" || !j.access_token || typeof j.refresh_token !== "string" || !j.refresh_token)
+      throw new Error("Joystick's token answer had no access token or refresh token");
+    const expiresIn = Number(j.expires_in ?? 0);
     return {
       accessToken: j.access_token,
       refreshToken: j.refresh_token,
-      expiresAt: Date.now() + Number(j.expires_in ?? 0) * 1000,
+      expiresAt: Date.now() + (Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 0) * 1000,
       scope: typeof j.scope === "string" ? j.scope : null,
     };
   }

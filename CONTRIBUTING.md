@@ -19,9 +19,28 @@ scripts/checks.sh all    # everything CI runs
 | `src/testing` | the harness bot authors use | everything |
 | `src/site` | optional Astro pages for a bot's site, and their browser scripts | types and the control client only (it runs in a page) |
 
-`src/create-bot.ts` puts the pieces together. `test/layers.test.ts` fails if a file imports upward, if the Joystick
-client imports any outside package, or if the entry points a web page imports (`types`, `commands`, `settings`) reach
-server code.
+`src/create-bot.ts` puts the pieces together and starts and stops them. In `src/runtime`, each part of a running bot is
+its own module:
+
+| Module | Does | Logs as |
+|---|---|---|
+| `dispatch` | every event, routed to the part that handles it; one trace per event | `event.*` |
+| `tips` | the money path: tips stored before their handler runs, retried, typed tip messages | `tip.*` |
+| `chat` | chat and commands, through every protection | `chat.*` |
+| `links` | the control and overlay links, sent only by whisper | `control.*` |
+| `handlers` | runs the bot's own code: spans, timing, errors | `handler.*` |
+| `outgoing` | what the bot says, and chat held back until a transaction commits | `send.*` |
+| `outbox` | each channel's paced queue, and its journal | `outbox.*` |
+| `installs` | the Joystick connections, one per install | `install.*` |
+| `live` | whether each channel is live | `live.*` |
+| `cleanup` | the hourly clean-up | `cleanup.*` |
+| `config`, `definition` | the bot's settings and definition, checked at start | `config.*` |
+
+A file logs under one group, declared once with `sdkLog(log, "<group>")`; `test/telemetry/log-names.test.ts` fails if a
+file logs under two, or if a name isn't `group.thing_word` with a word from `LOG_WORDS`.
+
+`test/layers.test.ts` fails if a file imports upward, if the Joystick client imports any outside package, or if the
+entry points a web page imports (`types`, `commands`, `settings`) reach server code.
 
 ## Rules that tests hold
 
