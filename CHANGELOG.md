@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1
+
+- **The owner's name is learned from Joystick's older chat shape too.** `ChatMessage` names no streamer and only marks
+  the streamer's own messages (`author.isStreamer`); the SDK already trusted that for permissions, and now also keeps the
+  name from it (`rt.streamerName`, `rt.isStreamer`), which bots were doing themselves.
+- **`testBot(make, { rest })`** answers the bot's calls to Joystick's REST API in tests (the channel its token carries,
+  the method, the path under /api/v1 and the body), so a bot needs no test seam of its own.
+
 ## 0.4.0
 
 What bots were building themselves, now in the SDK:
