@@ -10,7 +10,8 @@ import type { Handlers } from "./handlers";
 import type { SettingsSchema } from "./settings";
 import type { Stats } from "./stats";
 import type { Tuning } from "./tuning";
-import type { BotDefinition, Runtime } from "./types";
+import { NEVER } from "../storage/store";
+import type { BotDefinition, Runtime, WaitingTip } from "./types";
 
 export type Tips = ReturnType<typeof createTips>;
 
@@ -483,6 +484,17 @@ export function createTips<S extends SettingsSchema>(o: {
       }
     },
     /** Tips held in memory because the database couldn't store them yet. */
+    /** Tips taken in for the channel whose handler hasn't finished yet (see `rt.tipsWaiting`), oldest first. */
+    waiting(channelId: string): WaitingTip[] {
+      return rt.store.pending
+        .all()
+        .filter((p) => p.type === "tipped" && p.channelId === channelId && p.nextAttemptAt !== NEVER)
+        .map((p) => {
+          const tip = p.payload as unknown as Tip;
+          return { username: tip.username, amount: tip.amount, receivedAt: p.receivedAt, ...(tip.test ? { test: true as const } : {}) };
+        })
+        .sort((a, b) => a.receivedAt - b.receivedAt);
+    },
     get parked() {
       return parked.length;
     },

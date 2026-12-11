@@ -16,6 +16,6 @@ export { DEFAULT_TUNING, resolveTuning, type Tuning } from "./runtime/tuning";
 export { DEFAULT_MESSAGES, resolveMessages, type MessageOverrides, type Messages } from "./runtime/messages";
 export { DEFAULT_WEB_CONTROL, statusOf, type WebControlOptions } from "./web/control";
 export { createControlClient, type ControlClient, type ControlClientOptions } from "./web/control-client";
-export type { BotDefinition, BotInfo, ChannelCtx, CommandCtx, ControlConfig, Handlers, OverlaySize, PresentViewer, Role, Runtime } from "./runtime/types";
+export type { BotDefinition, BotInfo, ChannelCtx, CommandCtx, ControlConfig, Handlers, OverlaySize, PresentViewer, Role, Runtime, WaitingTip } from "./runtime/types";
 export { overlaySizeText } from "./runtime/types";
 export * from "./runtime/commands";
