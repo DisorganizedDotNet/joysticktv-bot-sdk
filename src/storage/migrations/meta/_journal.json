@@ -36,6 +36,13 @@
       "when": 1796972050897,
       "tag": "0004_sdk_meta",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1796975182602,
+      "tag": "0005_viewer_presence",
+      "breakpoints": true
     }
   ]
 }

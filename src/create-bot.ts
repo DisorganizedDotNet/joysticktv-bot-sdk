@@ -80,6 +80,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
     // Tips that were still waiting for their handler go with the channel: the handler would run for a channel the
     // bot no longer has, and the rows name viewers.
     store.outgoing.removeChannel(channelId); // chat still waiting to go out to it
+    store.presence.removeChannel(channelId); // who was watching: not kept for a channel the bot left
     tips.removeStored(channelId);
     // Nothing more will be heard from the channel: its stream (if one was on) ends here, so a reinstall starts afresh.
     const ended = streams.end(channelId);
@@ -154,7 +155,11 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
     whisper: (channelId, username, text) => send.whisper(channelId, username, text),
     isInstalled: (channelId) => !!store.installs.byChannel(channelId),
     liveNow: (channelId) => live.now(channelId),
-    streams: { current: (channelId) => streams.current(channelId) },
+    streams: { current: (channelId) => streams.current(channelId), forActivity: (channelId) => streams.forActivity(channelId) },
+    presence: {
+      here: (channelId) => store.presence.here(channelId, clock.now(), tuning.presenceStaleMs).filter((p) => !rt.isStreamer(channelId, p.username)),
+      of: (channelId, username) => store.presence.of(channelId, username, clock.now(), tuning.presenceStaleMs),
+    },
     isStreamer: (channelId, username) => {
       const owner = store.channels.find(channelId)?.streamerName;
       return !!owner && owner.trim().toLowerCase() === username.trim().toLowerCase();
@@ -229,6 +234,11 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
     stats,
     tips,
     handleChat: chat.handleChat,
+    presence: {
+      enter: (channelId, username) => store.presence.enter(channelId, username, clock.now(), tuning.presenceStaleMs),
+      leave: (channelId, username) => store.presence.leave(channelId, username, clock.now(), tuning.presenceStaleMs),
+      seen: (channelId, username) => store.presence.seen(channelId, username, clock.now(), tuning.presenceStaleMs),
+    },
     uninstalled: (channelId) => {
       tips.forgetHeld(channelId); // before anything that writes: removing the install can fail on a busy database
       installs.remove(channelId, "Joystick sent uninstalled");
@@ -317,7 +327,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
       say.info("installs_started", `starting ${all.length} install(s)`, { build: BUILD, bun: Bun.version, installs: all.length, ids: all.map((i) => i.id).join(",") || "none" });
       for (const i of all) installs.start(i);
       running = true;
-      const housekeeping = createCleanup({ store, tuning, log, unhandledNote: tips.unhandledNote });
+      const housekeeping = createCleanup({ store, tuning, log, unhandledNote: tips.unhandledNote, now: () => clock.now() });
       housekeeping();
       prune = setInterval(housekeeping, tuning.housekeepingMs);
       ipPrune = setInterval(pruneVisitors, tuning.webRateWindowMs);

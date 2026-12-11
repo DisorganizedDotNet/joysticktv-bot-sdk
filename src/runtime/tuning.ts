@@ -99,6 +99,13 @@ export type Tuning = {
   heartbeatMs: number;
   /** How often the bot records that it is alive, so the next run knows how long it was down (`rt.downtime()`). */
   aliveEveryMs: number;
+  /**
+   * Presence with no leave event (Joystick sends none for viewers still there when a stream ends) stops counting this
+   * long after the viewer's last sign: arriving, or chatting or tipping while here.
+   */
+  presenceStaleMs: number;
+  /** Chat and tips this soon after a stream ended still belong to it (goodbyes, messages in flight): `rt.streams.forActivity`. */
+  streamGraceMs: number;
   /** How long `onShutdown` may take before the process exits anyway. */
   shutdownHookMs: number;
   /** At shutdown, how long running handlers and queued chat get to finish. */
@@ -173,6 +180,8 @@ export const DEFAULT_TUNING: Readonly<Tuning> = Object.freeze({
 
   heartbeatMs: 60_000,
   aliveEveryMs: 1000,
+  presenceStaleMs: 12 * 3_600_000,
+  streamGraceMs: 15 * 60_000,
   shutdownHookMs: 5000,
   shutdownDrainMs: 3000,
   serverStopWaitMs: 500,
