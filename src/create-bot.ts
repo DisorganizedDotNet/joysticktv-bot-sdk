@@ -89,8 +89,10 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
   }
 
   let running = false;
-  /** How long the bot was down before this run (see `rt.downtime`); worked out when it starts. */
-  let downtime: { from: number; to: number } | null = null;
+  // How long the bot was down before this run (see `rt.downtime`): from when the last run was last seen alive to now.
+  const lastAlive = store.meta.get("last_alive_at");
+  const downtime: { from: number; to: number } | null = lastAlive === undefined ? null : { from: lastAlive, to: clock.now() };
+  store.meta.set("last_alive_at", clock.now());
   const sent = sendLog(log);
   const installs = createInstalls({
     store,
@@ -309,11 +311,6 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
     },
     start() {
       reportConfig(config, log);
-      // When the last run was last seen alive: the gap to now is how long nobody was watching chat.
-      const lastAlive = store.meta.get("last_alive_at");
-      const startAt = clock.now();
-      downtime = lastAlive !== undefined && startAt - lastAlive >= tuning.downtimeMs ? { from: lastAlive, to: startAt } : null;
-      store.meta.set("last_alive_at", startAt);
       store.installs.tidy();
       const all = store.installs.all();
       startedAt = Date.now();

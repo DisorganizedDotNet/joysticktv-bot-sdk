@@ -87,11 +87,15 @@ export function testBot<B extends Bot>(
      * start and end events set it too. The chat room stays open while a channel is offline.
      */
     live(value: boolean | null, channel = CHANNEL) {
-      bot.setLive(channel, value);
+      // As the minute's status check answers: a stream it says started or ended reaches onStreamStart, onStreamEnd and
+      // onLiveStatus, the way the running bot catches up a start or end it didn't hear.
+      if (value === null) bot.setLive(channel, null);
+      else bot.applyLiveStatus(channel, value);
     },
-    /** Moves the fake clock forward. */
+    /** Moves the fake clock forward (the bot records it is alive, as it does every second while running). */
     advance(seconds: number) {
       now += seconds * 1000;
+      bot.rt.store.meta.set("last_alive_at", now);
     },
     /**
      * A tip in the shape Joystick sends: `who`, `how_much`, `tip_menu_item`, `is_test`. `test` makes it a streamer's

@@ -177,9 +177,9 @@ export type Runtime<S extends SettingsSchema> = {
    */
   installEpoch(channelId: string): string | null;
   /**
-   * How long the bot was down before this run: from when the last run was last seen alive to when this one started.
-   * null on the first run, or when the gap was shorter than `tuning.downtimeMs` (a quick restart). For clocks that
-   * should give back the time nobody was watching chat.
+   * The bot's downtime before this run: `from` when the last run was last seen alive (it records that every second),
+   * `to` when this one was created. null on the very first run. For clocks that should give back the time nobody was
+   * watching chat; the bot decides how short a gap is just a restart.
    */
   downtime(): { from: number; to: number } | null;
   /**
