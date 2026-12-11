@@ -150,6 +150,8 @@ export type Runtime<S extends SettingsSchema> = {
   uninstall(channelId: string): Promise<boolean>;
   /** Whether the bot is installed in this channel right now (public pages should stop serving after an uninstall). */
   isInstalled(channelId: string): boolean;
+  /** Every channel the bot is installed in right now. */
+  installedChannels(): string[];
   /**
    * Whether Joystick says the channel is live: its stream start and end events, and its stream status
    * (`GET /me/stream`) checked every minute. null while unknown (just started, or Joystick didn't answer). A channel's
@@ -188,6 +190,11 @@ export type Runtime<S extends SettingsSchema> = {
   streamerName(channelId: string): string | null;
   /** Whether the channel's install may whisper (the streamer granted `chat:whisper:write`). */
   canWhisper(channelId: string): boolean;
+  /**
+   * The scopes the streamer granted the channel's install, as Joystick reported them; null when it didn't say (or the
+   * bot has no record of the channel). A bot asking for an optional scope checks it here.
+   */
+  grantedScopes(channelId: string): string[] | null;
   /** Whether the streamer has paused the bot in this channel (see `onPauseChange`). */
   isPaused(channelId: string): boolean;
   /**
