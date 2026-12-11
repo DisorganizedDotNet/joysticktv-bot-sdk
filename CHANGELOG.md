@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- `rt.presence.here(channel)` reads the channel's row once to leave out its owner, not once per viewer (a busy
+  channel's tick made a lookup for everyone watching).
+
 ## 0.5.0
 
 - **Presence: who is in each channel's stream right now** (`rt.presence.here(channel)`, `rt.presence.of(channel,

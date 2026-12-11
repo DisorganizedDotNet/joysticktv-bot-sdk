@@ -71,3 +71,23 @@ test("streams.forActivity: the stream on, or one that ended in the last 15 minut
   t.advance(2 * 60);
   expect(t.bot.rt.streams.forActivity(t.CHANNEL)).toBeNull();
 });
+
+test("here() reads the channel's row once, however many are watching", () => {
+  const t = testBot(make());
+  t.install();
+  t.chat("viewer", "hi", { streamer: "Host" } as any);
+  for (let i = 0; i < 40; i++) t.presence(`V${i}`);
+  const client = t.bot.db.$client as any;
+  const realQuery = client.query.bind(client);
+  const realPrepare = client.prepare.bind(client);
+  let reads = 0;
+  client.query = (q: string) => (/channel_settings/.test(q) && /select/i.test(q) && reads++, realQuery(q));
+  client.prepare = (q: string) => (/channel_settings/.test(q) && /select/i.test(q) && reads++, realPrepare(q));
+  try {
+    expect(t.bot.rt.presence.here(t.CHANNEL)).toHaveLength(40);
+  } finally {
+    client.query = realQuery;
+    client.prepare = realPrepare;
+  }
+  expect(reads).toBeLessThanOrEqual(1);
+});
