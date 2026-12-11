@@ -2,6 +2,7 @@
 // logs under its own name): the Joystick connections (installs), live status (live), every event (events), tips
 // (tips), chat and commands (chat), the bot's links (links), what it says (send), its handlers (handlers), the
 // hourly clean-up (cleanup); storage, and the web server (web/server). This file starts and stops them.
+import { createHash } from "node:crypto";
 import { createJoystickApi } from "./joystick/http";
 import { createOAuth, tokenChannel, type Fetch } from "./joystick/oauth";
 import { joystickClient } from "./joystick/rest";
@@ -14,7 +15,7 @@ import { checkDefinition, settingsSchema } from "./runtime/definition";
 import { createEvents } from "./runtime/events";
 import { createHandlers } from "./runtime/handlers";
 import { createInstalls } from "./runtime/installs";
-import { createLinks, WHISPER_SCOPE } from "./runtime/links";
+import { createLinks, hasWhisper, WHISPER_SCOPE } from "./runtime/links";
 import { createLive } from "./runtime/live";
 import { resolveMessages } from "./runtime/messages";
 import { createSend, restChat, sendLog } from "./runtime/send";
@@ -88,6 +89,8 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
   }
 
   let running = false;
+  /** How long the bot was down before this run (see `rt.downtime`); worked out when it starts. */
+  let downtime: { from: number; to: number } | null = null;
   const sent = sendLog(log);
   const installs = createInstalls({
     store,
@@ -154,6 +157,17 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
       const owner = store.channels.find(channelId)?.streamerName;
       return !!owner && owner.trim().toLowerCase() === username.trim().toLowerCase();
     },
+    streamerName: (channelId) => store.channels.find(channelId)?.streamerName ?? null,
+    canWhisper: (channelId) => hasWhisper(rt, channelId),
+    isPaused: (channelId) => !!store.channels.find(channelId)?.paused,
+    installEpoch: (channelId) => {
+      // Only for an installed channel: reading the secret makes the channel's row, never for a made-up id.
+      const install = store.installs.byChannel(channelId);
+      if (!install) return null;
+      const secret = store.channels.get(channelId).controlSecret;
+      return createHash("sha256").update(`install-epoch:${install.id}:${secret}`).digest("hex").slice(0, 12);
+    },
+    downtime: () => downtime,
     log,
     flags: createFlags(def.info.slug),
     tuning,
@@ -179,6 +193,10 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
     ...(web ? { accessLink } : {}),
     ...(def.control?.actions ? { actions: def.control.actions } : {}),
     ...(def.control?.who ? { who: def.control.who } : {}),
+    onPaused: (channelId, paused) => {
+      const onPauseChange = def.onPauseChange;
+      if (onPauseChange) handlers.run("onPauseChange", channelId, () => onPauseChange(rt.channel(channelId), paused));
+    },
     messages: messages.control,
     settingErrors: messages.settings.errors,
   });
@@ -249,6 +267,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
   let prune: ReturnType<typeof setInterval> | undefined;
   let ipPrune: ReturnType<typeof setInterval> | undefined;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  let aliveTimer: ReturnType<typeof setInterval> | undefined;
   let liveTimer: ReturnType<typeof setInterval> | undefined;
   let startedAt = Date.now();
 
@@ -290,6 +309,11 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
     },
     start() {
       reportConfig(config, log);
+      // When the last run was last seen alive: the gap to now is how long nobody was watching chat.
+      const lastAlive = store.meta.get("last_alive_at");
+      const startAt = clock.now();
+      downtime = lastAlive !== undefined && startAt - lastAlive >= tuning.downtimeMs ? { from: lastAlive, to: startAt } : null;
+      store.meta.set("last_alive_at", startAt);
       store.installs.tidy();
       const all = store.installs.all();
       startedAt = Date.now();
@@ -306,6 +330,13 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
       const onTick = def.onTick;
       if (onTick) tick = setInterval(() => handlers.hook("onTick", onTick), tuning.tickMs);
       heartbeatTimer = setInterval(heartbeat, tuning.heartbeatMs);
+      aliveTimer = setInterval(() => {
+        try {
+          store.meta.set("last_alive_at", clock.now());
+        } catch {
+          // A busy database: the next one records it.
+        }
+      }, tuning.aliveEveryMs);
       liveTimer = setInterval(checkAllLive, tuning.liveCheckMs);
       checkAllLive();
       // Process managers and container runtimes stop a process with SIGTERM and kill it some seconds later. Shutting
@@ -325,6 +356,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
       clearInterval(prune);
       clearInterval(ipPrune);
       clearInterval(heartbeatTimer);
+      clearInterval(aliveTimer);
       clearInterval(liveTimer);
       liveTimer = undefined;
       running = false;
@@ -357,6 +389,7 @@ export function createBot<S extends SettingsSchema = {}, C extends Commands = Co
       if (handlers.busy > 0 || installs.waiting > 0)
         say.warn("work_lost", "stopping with work unfinished: tips are kept and retried at the next start; other handlers and queued chat are lost", { handlers: handlers.busy, queued: installs.waiting });
       try {
+        store.meta.set("last_alive_at", clock.now()); // the next run counts its downtime from here
         bot.stop();
         // A token refresh Joystick is still answering must be stored before the database closes: Joystick has already
         // retired the old token, so losing the new one loses the install. Almost always there is nothing to wait for;

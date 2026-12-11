@@ -101,4 +101,11 @@ export const blockedUsers = sqliteTable(
   (t) => [primaryKey({ columns: [t.channelId, t.userKey] })],
 );
 
-export const sdkSchema = { installs, seenEvents, pendingEvents, outgoingMessages, channelSettings, blockedUsers, streamSessions };
+/** The SDK's own small facts that outlive a run, by key (e.g. `last_alive_at`: when the bot was last seen running). */
+export const sdkMeta = sqliteTable("sdk_meta", {
+  key: text("key").primaryKey(),
+  value: integer("value").notNull(),
+});
+
+export const sdkSchema = { installs, seenEvents, pendingEvents, outgoingMessages, channelSettings, blockedUsers, streamSessions, sdkMeta };
+

@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, isNotNull, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import type { SdkDb } from "./db";
-import { blockedUsers, channelSettings, installs, outgoingMessages, pendingEvents, seenEvents, streamSessions } from "./schema";
+import { blockedUsers, channelSettings, installs, outgoingMessages, pendingEvents, sdkMeta, seenEvents, streamSessions } from "./schema";
 
 export type Install = typeof installs.$inferSelect;
 export type Tokens = Pick<Install, "accessToken" | "refreshToken" | "expiresAt">;
@@ -319,6 +319,12 @@ export function createStore(db: SdkDb, clock: Clock, channelOf: (accessToken: st
         return secret;
       },
       all: () => db.select().from(channelSettings).where(isNotNull(channelSettings.channelId)).all(),
+    },
+
+    /** The SDK's own facts that outlive a run, by key. */
+    meta: {
+      get: (key: string): number | undefined => db.select({ v: sdkMeta.value }).from(sdkMeta).where(eq(sdkMeta.key, key)).get()?.v,
+      set: (key: string, value: number) => db.insert(sdkMeta).values({ key, value }).onConflictDoUpdate({ target: sdkMeta.key, set: { value } }).run(),
     },
 
     streams: {

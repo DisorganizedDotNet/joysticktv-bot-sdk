@@ -133,7 +133,7 @@ export function createLogger(bot: string, base: LogFields = {}, sink: LogSink = 
 /** The parts of the SDK that log: the first half of every SDK log name. */
 export const LOG_GROUPS = [
   "bot", "chat", "cleanup", "cloudfront", "config", "db", "event", "gateway", "handler", "install", "link", "live",
-  "outbox", "send", "tip", "web",
+  "outbox", "send", "telemetry", "tip", "web",
 ] as const;
 export type LogGroup = (typeof LOG_GROUPS)[number];
 

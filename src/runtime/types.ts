@@ -164,6 +164,24 @@ export type Runtime<S extends SettingsSchema> = {
    * the bot has seen chat in the channel.
    */
   isStreamer(channelId: string, username: string): boolean;
+  /** The channel owner's Joystick username, as chat messages name them; null until the bot has seen chat there. */
+  streamerName(channelId: string): string | null;
+  /** Whether the channel's install may whisper (the streamer granted `chat:whisper:write`). */
+  canWhisper(channelId: string): boolean;
+  /** Whether the streamer has paused the bot in this channel (see `onPauseChange`). */
+  isPaused(channelId: string): boolean;
+  /**
+   * A short id that changes with every install of the bot in the channel (a reinstall, or a control secret replaced):
+   * for an overlay left open to notice it is looking at a new install. Hashed, so it gives away neither the secret nor
+   * how many installs there have been. null when the bot isn't installed there.
+   */
+  installEpoch(channelId: string): string | null;
+  /**
+   * How long the bot was down before this run: from when the last run was last seen alive to when this one started.
+   * null on the first run, or when the gap was shorter than `tuning.downtimeMs` (a quick restart). For clocks that
+   * should give back the time nobody was watching chat.
+   */
+  downtime(): { from: number; to: number } | null;
   /**
    * This bot's log: one JSON line each, `rt.log.info("song.queued", "song queued", { channel, position })`. Levels: `debug` (routine), `info`, `warn`, `error`; `LOG_LEVEL` picks the lowest written.
    * Shapes, counts and ids only: never a username, chat or tip text, token or control secret.
@@ -299,6 +317,8 @@ export type BotDefinition<S extends SettingsSchema, C extends Commands = Command
   onStreamEvent?(ctx: ChannelCtx<S>, ev: StreamEvent): void;
   /** Runs once a second. */
   onTick?(): void;
+  /** The streamer paused or resumed the bot in a channel (a control action, from chat, the web or code). */
+  onPauseChange?(ctx: ChannelCtx<S>, paused: boolean): void;
   /**
    * Runs when the bot is stopping (SIGTERM or SIGINT), after its connections and database have closed and before the
    * process exits: the place to send what telemetry is still buffered. The process exits when it settles, or after

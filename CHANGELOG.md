@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.0
+
+What bots were building themselves, now in the SDK:
+
+- **`/otel`: `startTelemetry({ serviceName })`** starts sending traces and metrics when the standard
+  `OTEL_EXPORTER_OTLP_*` variables point somewhere, and returns `flush` for `onShutdown`. It replaces the copy of
+  `telemetry.ts` every bot carried. Its start line is `telemetry.started`.
+- **`rt.streamerName(channel)`**: the channel owner's name, as the SDK already learns it from chat (bots kept their own
+  copy).
+- **`rt.canWhisper(channel)`**: whether the install may whisper.
+- **`rt.isPaused(channel)`** and **`onPauseChange(ctx, paused)`**, run when the streamer pauses or resumes the bot
+  (once per change), for bots whose clocks should stand still while paused.
+- **`rt.installEpoch(channel)`**: a short id that changes with every install or replaced secret, for overlays left
+  open across a reinstall.
+- **`rt.downtime()`**: how long the bot was down before this run (from when the last run was last seen alive), or
+  null for a first run or a quick restart (`tuning.downtimeMs`, 5 s). The bot records it every second
+  (`tuning.aliveEveryMs`) in a new SDK table, `sdk_meta` (migration 0004).
+
 ## 0.3.1
 
 - **Chat goes out through Joystick's REST API, with each channel's own token.** 0.3.0 sent every channel's chat over
