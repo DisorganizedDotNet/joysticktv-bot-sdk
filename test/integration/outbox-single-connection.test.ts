@@ -163,21 +163,25 @@ test("while the connection is away nothing leaves the database; removing the bot
   const a = w.bot();
   await w.install(a, "chA");
   await w.install(a, "chB");
-  expect(await until(() => w.joystick.subscribed("chA") === 1 && w.joystick.subscribed("chB") === 1)).toBe(true);
-  // Joystick drops chA's connection and won't take it back for now.
-  w.joystick.installs.get("chA")!.active = false;
-  w.state.blockToken = "refresh-chA";
-  for (const ws of w.joystick.sockets) if (ws.data.token === w.joystick.installs.get("chA")!.access) ws.close(1006, "gone");
-  expect(await until(() => a.bot.heartbeat() === undefined && w.logs.some((l) => l.event === "gateway.disconnected"))).toBe(true);
+  expect(await until(() => [...w.joystick.sockets].filter((s) => s.data.subscribed).length === 1)).toBe(true);
+  // Joystick drops the bot's connection and won't take any install back for now.
+  for (const i of w.joystick.installs.values()) i.active = false;
+  w.state.blockToken = "refresh-";
+  for (const ws of w.joystick.sockets) ws.close(1006, "gone");
+  expect(await until(() => w.logs.some((l) => l.event === "gateway.disconnected"))).toBe(true);
   a.bot.rt.say("chA", "are you there");
   a.bot.rt.say("chB", "hello b");
-  expect(await until(() => w.said("chB").length === 1)).toBe(true);
-  await Bun.sleep(1200); // a retry of the waiting message has come round
-  expect(w.rows("SELECT channel_id, text FROM outgoing_messages")).toEqual([{ channel_id: "chA", text: "are you there" }]);
-
-  w.joystick.emit({ type: "uninstalled", id: "u1", channel_id: "chA", text: "", data: { username: "a" } });
-  expect(await until(() => w.rows("SELECT count(*) AS n FROM outgoing_messages")[0].n === 0)).toBe(true);
+  await Bun.sleep(1200); // a retry of the waiting messages has come round
   expect(w.said("chA")).toEqual([]);
+  expect(w.said("chB")).toEqual([]);
+  expect(w.rows("SELECT channel_id, text FROM outgoing_messages ORDER BY channel_id")).toEqual([
+    { channel_id: "chA", text: "are you there" },
+    { channel_id: "chB", text: "hello b" },
+  ]);
+
+  a.bot.handleEvent({ type: "uninstalled", id: "u1", channel_id: "chA", text: "", data: { username: "a" } });
+  expect(await until(() => w.rows("SELECT count(*) AS n FROM outgoing_messages")[0].n === 1)).toBe(true);
+  expect(w.rows("SELECT channel_id FROM outgoing_messages")).toEqual([{ channel_id: "chB" }]);
 });
 
 test("what a tip's handler says is on record before the handler's transaction ends, so a stop right after the commit can't lose it", async () => {
@@ -262,7 +266,7 @@ test("a whisper that was waiting is still a whisper, to the same viewer, after a
 
 test("single connection: one socket serves every install; each channel's events are handled once and its chat goes out for the right channel", async () => {
   const w = world();
-  const a = w.bot({ gatewayConnections: "single" });
+  const a = w.bot();
   for (const ch of ["chA", "chB", "chC"]) await w.install(a, ch);
   expect(await until(() => [...w.joystick.sockets].filter((s) => s.data.subscribed).length === 1)).toBe(true);
   await Bun.sleep(300);
@@ -291,7 +295,7 @@ test("single connection: one socket serves every install; each channel's events 
 
 test("single connection: when the streamer whose install carries the connection removes the bot, another install takes over", async () => {
   const w = world();
-  const a = w.bot({ gatewayConnections: "single" });
+  const a = w.bot();
   for (const ch of ["chA", "chB", "chC"]) await w.install(a, ch);
   expect(await until(() => [...w.joystick.sockets].filter((s) => s.data.subscribed).length === 1)).toBe(true);
   const first = [...w.joystick.sockets][0].data.token;
@@ -313,7 +317,7 @@ test("single connection: when the streamer whose install carries the connection 
 
 test("single connection: when Joystick refuses the carrying install's token and no new one can be had, another install takes over and nothing is removed", async () => {
   const w = world();
-  const a = w.bot({ gatewayConnections: "single" });
+  const a = w.bot();
   for (const ch of ["chA", "chB"]) await w.install(a, ch);
   expect(await until(() => [...w.joystick.sockets].filter((s) => s.data.subscribed).length === 1)).toBe(true);
   const first = [...w.joystick.sockets][0];
@@ -333,7 +337,7 @@ test("single connection: when Joystick refuses the carrying install's token and 
 
 test("single connection: if removing the carrying install fails half-way (a busy database), another install still takes over", async () => {
   const w = world();
-  const a = w.bot({ gatewayConnections: "single" });
+  const a = w.bot();
   for (const ch of ["chA", "chB", "chC"]) await w.install(a, ch);
   expect(await until(() => [...w.joystick.sockets].filter((s) => s.data.subscribed).length === 1)).toBe(true);
   const first = [...w.joystick.sockets][0].data.token;
@@ -351,10 +355,9 @@ test("single connection: if removing the carrying install fails half-way (a busy
   expect(await until(() => w.said(other).length === 1)).toBe(true);
 });
 
-for (const mode of ["single", "per-install"] as const)
-  test(`${mode === "single" ? "single connection" : "per-install"}: a failure in the last part of an install's set-up doesn't stop its connection starting`, async () => {
+test("a failure in the last part of an install's set-up doesn't stop its connection starting", async () => {
     const w = world();
-    const a = w.bot({ gatewayConnections: mode });
+    const a = w.bot();
     const channels = a.bot.rt.store.channels as any;
     const realSetScope = channels.setScope;
     // The install callback records the scope first; the call that fails is the one made while the connection is
@@ -374,7 +377,7 @@ for (const mode of ["single", "per-install"] as const)
 
 test("single connection: the heartbeat says nobody is connected while the one connection is down", async () => {
   const w = world();
-  const a = w.bot({ gatewayConnections: "single" });
+  const a = w.bot();
   for (const ch of ["chA", "chB"]) await w.install(a, ch);
   expect(await until(() => [...w.joystick.sockets].filter((s) => s.data.subscribed).length === 1)).toBe(true);
   const beat = () => (a.bot.heartbeat(), w.logs.filter((l) => l.event === "bot.reported").at(-1));
@@ -387,14 +390,16 @@ test("single connection: the heartbeat says nobody is connected while the one co
   expect(beat()).toMatchObject({ installs: 2, connected: 0 });
 });
 
-test("per-install connections stay the default", async () => {
+test("a bot holds one connection to Joystick, however many channels install it, and answers each channel over it", async () => {
   const w = world();
   const a = w.bot();
-  for (const ch of ["chA", "chB"]) await w.install(a, ch);
-  expect(await until(() => w.joystick.subscribed("chA") === 1 && w.joystick.subscribed("chB") === 1)).toBe(true);
+  for (const ch of ["chA", "chB", "chC"]) await w.install(a, ch);
+  expect(await until(() => [...w.joystick.sockets].filter((s) => s.data.subscribed).length === 1)).toBe(true);
+  await Bun.sleep(200); // nothing opens a second one later
+  expect([...w.joystick.sockets].length).toBe(1);
   w.chat("chB", "!ping", "m1");
-  expect(await until(() => w.said("chB").length === 1)).toBe(true);
-  expect(w.joystick.actions.at(-1)!.viaToken).toBe(w.joystick.installs.get("chB")!.access);
+  w.chat("chC", "!ping", "m2");
+  expect(await until(() => w.said("chB").length === 1 && w.said("chC").length === 1)).toBe(true);
 });
 
 test("when the database can't take a record, every channel's queue backs off together, and both set-up steps of an install are tried", async () => {
@@ -410,7 +415,7 @@ test("when the database can't take a record, every channel's queue backs off tog
   };
   await w.install(a, "chA");
   await w.install(a, "chB");
-  expect(await until(() => w.joystick.subscribed("chA") === 1 && w.joystick.subscribed("chB") === 1)).toBe(true);
+  expect(await until(() => [...w.joystick.sockets].filter((s) => s.data.subscribed).length === 1)).toBe(true);
   expect(await until(() => w.joystick.rest.filter((r) => r.path === "/api/v1/me/stream").length >= 2)).toBe(true);
 
   const outgoing = a.bot.rt.store.outgoing as any;
@@ -427,4 +432,35 @@ test("when the database can't take a record, every channel's queue backs off tog
   expect(await until(() => w.said("chA").length === 2 && w.said("chB").length === 1)).toBe(true);
   expect(adds).toBe(1); // one failed try for the whole bot, not one per channel or per message
   expect(w.logs.filter((l) => l.event === "outbox.journal_failed")).toHaveLength(1);
+});
+
+test("a bot restarted with several installs opens one connection, and every channel is heard and answered", async () => {
+  const w = world();
+  const a = w.bot();
+  for (const ch of ["chA", "chB", "chC"]) await w.install(a, ch);
+  expect(await until(() => [...w.joystick.sockets].filter((s) => s.data.subscribed).length === 1)).toBe(true);
+  a.bot.stop();
+  a.bot.db.$client.close();
+  expect(await until(() => [...w.joystick.sockets].length === 0)).toBe(true);
+
+  w.bot(); // the restart: every stored install starts at once
+  expect(await until(() => [...w.joystick.sockets].filter((s) => s.data.subscribed).length === 1)).toBe(true);
+  await Bun.sleep(300);
+  expect([...w.joystick.sockets].length).toBe(1);
+  for (const [ch, id] of [["chA", "r1"], ["chB", "r2"], ["chC", "r3"]] as const) w.chat(ch, "!ping", id);
+  expect(await until(() => ["chA", "chB", "chC"].every((ch) => w.said(ch).length === 1))).toBe(true);
+});
+
+test("a streamer installing while the bot runs adds no connection, and their channel is heard on the one there is", async () => {
+  const w = world();
+  const a = w.bot();
+  await w.install(a, "chA");
+  expect(await until(() => [...w.joystick.sockets].filter((s) => s.data.subscribed).length === 1)).toBe(true);
+  await w.install(a, "chB");
+  await Bun.sleep(300);
+  expect([...w.joystick.sockets].length).toBe(1);
+  w.chat("chB", "!ping", "n1");
+  expect(await until(() => w.said("chB").length === 1)).toBe(true);
+  w.tip("chB", "nt1", 25);
+  expect(await until(() => w.counted.includes("chB:25"))).toBe(true);
 });

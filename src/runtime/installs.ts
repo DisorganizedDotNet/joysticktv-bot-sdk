@@ -1,5 +1,8 @@
-// The bot's installs while it runs: one gateway connection and one paced queue of outgoing chat per install, the
+// The bot's installs while it runs: the bot's one gateway connection, a paced queue of outgoing chat per channel, each
 // install's token for REST calls, and removing an install when the streamer takes the bot away.
+//
+// One connection serves the whole bot, as Joystick's docs require ("One connection serves your whole application"):
+// every channel's events arrive on it, and every action names the channel it is for.
 import { JoystickApiError } from "../joystick/http";
 import { Gateway } from "../joystick/gateway";
 import { tokenScope, type OAuth } from "../joystick/oauth";
@@ -18,7 +21,7 @@ export type InstallsOptions = {
   metrics: Metrics;
   /** Names the bot in the gateway's own log lines. */
   tag: string;
-  /** An event for a channel, from that channel's own connection. */
+  /** An event for one of the bot's channels, from the bot's connection. */
   onEvent(ev: any): void;
   /** A channel's connection is gone (what was known about it, such as being live, no longer holds). */
   onClosed(channelId: string): void;
@@ -61,16 +64,13 @@ export function createInstalls(o: InstallsOptions) {
   /** Waiting chat is recorded in the bot's database, so a restart doesn't lose it. */
   const journal: Journal = { add: (channelId, msg, at) => store.outgoing.add(channelId, msg, at), take: (row, channelId, msg, at) => store.outgoing.take(row, channelId, msg, at) };
 
-  // One connection for the whole bot ("single"): every install still has a Gateway, which keeps its tokens fresh, but
-  // only one of them, the carrier, holds a socket. Every channel's events arrive on it and every channel's chat goes
-  // out over it. If the carrier's install goes away, or Joystick refuses its token, another install takes over.
-  const single = config.gatewayConnections === "single";
+  // Every install has a Gateway, which keeps its tokens fresh, but only one of them, the carrier, holds a socket: the
+  // bot's one connection. Every channel's events arrive on it and every channel's chat goes out over it. If the
+  // carrier's install goes away, or Joystick refuses its token, another install takes over.
   let carrier: Gateway | undefined;
   let handovers = 0;
   let handoverTimer: ReturnType<typeof setTimeout> | undefined;
   const installOf = new Map<Gateway, number>();
-  /** The gateway whose socket a channel's chat goes out over. */
-  const via = (own: Gateway) => (single ? carrier : own);
   /** Makes `next` the carrier (or nobody, when no install is left). `why`: what took the last one away, if one was. */
   function carry(next: Gateway | undefined, why?: string) {
     if (carrier === next) return;
@@ -89,7 +89,7 @@ export function createInstalls(o: InstallsOptions) {
   /** Called after an install's gateway has left `gateways`: if it carried the connection, another takes over. */
   function gone(gw: Gateway | undefined, why: string) {
     if (gw) installOf.delete(gw);
-    if (single && gw && carrier === gw) (carrier = undefined), carry(nextCarrier(), why);
+    if (gw && carrier === gw) (carrier = undefined), carry(nextCarrier(), why);
   }
 
   const refreshing = new Map<number, Promise<string>>();
@@ -186,11 +186,11 @@ export function createInstalls(o: InstallsOptions) {
     const gw: Gateway = new Gateway({
       install,
       oauth,
-      socket: !single,
+      socket: false, // only the carrier opens one (see carry)
       onUnauthorized: () => {
         // Joystick refuses this install's token and no new one could be had. With other installs to carry the
         // connection, one of them takes over, after a wait that grows while none of them gets in.
-        if (!single || carrier !== gw || gateways.size < 2) return;
+        if (carrier !== gw || gateways.size < 2) return;
         gw.closeSocket();
         carrier = undefined;
         clearTimeout(handoverTimer);
@@ -212,28 +212,14 @@ export function createInstalls(o: InstallsOptions) {
         reconnectMaxMs: o.tuning.gatewayReconnectMaxMs,
       },
       onConnected: () => {
-        if (!single) return void outboxes.get(gw)?.resume();
         handovers = 0;
         for (const box of outboxes.values()) box.resume();
       },
       onEvent: (ev) => {
-        if (single) {
-          // The one connection brings every channel's events. Only channels this bot holds an install for are its to
-          // handle (the same Joystick application may be installed on channels another copy of the bot looks after).
-          if (gw !== carrier) return;
-          if (ev?.channel_id != null && !byChannel.has(String(ev.channel_id))) return;
-          return o.onEvent(ev);
-        }
-        // Joystick sends every channel's events to every one of the bot's connections. Each connection handles only its
-        // own channel's, so a message isn't handled once per install, and a channel's replies and whispers always use
-        // that channel's own token (never another streamer's).
-        if (!ownsEvent(install.channelId, ev)) {
-          // One exception: the streamer removing the bot. That channel's own connection may be down just then, and
-          // removing an install twice does nothing.
-          if (ev?.type === "uninstalled") o.onEvent(ev);
-          return;
-        }
-        if (!install.channelId && ev?.channel_id) byChannel.set(String(ev.channel_id), gw); // token didn't say: learn it
+        // The one connection brings every channel's events. Only channels this bot holds an install for are its to
+        // handle (the same Joystick application may be installed on channels another copy of the bot looks after).
+        if (gw !== carrier) return;
+        if (ev?.channel_id != null && !byChannel.has(String(ev.channel_id))) return;
         o.onEvent(ev);
       },
       onRevoked: () => {
@@ -255,25 +241,25 @@ export function createInstalls(o: InstallsOptions) {
     });
     gateways.set(install.id, gw);
     installOf.set(gw, install.id);
-    const box = new Outbox((channelId, msg) => via(gw)?.action(asAction(channelId, msg)) ?? false, config.sendIntervalMs, config.sendQueueMax, log.child({ install: install.id }), (reason, count, channelId) => (metrics.dropped(reason, count), o.onUnsent?.(channelId, reason, count)), {
+    const box = new Outbox((channelId, msg) => carrier?.action(asAction(channelId, msg)) ?? false, config.sendIntervalMs, config.sendQueueMax, log.child({ install: install.id }), (reason, count, channelId) => (metrics.dropped(reason, count), o.onUnsent?.(channelId, reason, count)), {
       ...(o.onSent ? { onSent: o.onSent } : {}),
       journal,
       journalPause,
-      ready: () => !!via(gw)?.connected,
+      ready: () => !!carrier?.connected,
       maxWaitMs: o.tuning.outboxMaxWaitMs,
       maxTipsWaiting: o.tuning.outboxMaxTipsWaiting,
       journalBusyMs: o.tuning.outboxJournalBusyMs,
       retryMs: o.tuning.outboxRetryMs,
     });
     outboxes.set(gw, box);
-    if (single && !install.channelId) say.warn("events_lost", "this install's token doesn't name its channel: with one connection for the whole bot, its events can't be told apart and are not handled", { install: install.id });
+    if (!install.channelId) say.warn("events_lost", "this install's token doesn't name its channel: its events can't be told apart from other channels' and are not handled", { install: install.id });
     if (install.channelId) {
       const channelId = install.channelId;
       // What was waiting to go out when the bot last stopped (or when this channel's connection was replaced).
       box.restore(channelId, () => store.outgoing.forChannel(channelId));
       byChannel.set(install.channelId, gw);
       // Neither of these may keep the connection from starting: a gateway that is registered but never started is a
-      // channel that stays dark, and in single-connection mode it could be the one carrying the whole bot.
+      // channel that stays dark, and it could be the one carrying the whole bot.
       const setUp = (what: string, fn: () => void) => {
         try {
           fn();
@@ -289,7 +275,7 @@ export function createInstalls(o: InstallsOptions) {
     }
     // Last, with nothing after it that can fail: a carrier that was chosen but never started would leave the whole bot
     // without a connection.
-    if (single && (!carrier || !installOf.has(carrier))) carry(gw);
+    if (!carrier || !installOf.has(carrier)) carry(gw);
     gw.start();
     say.info("started", "install's connection started", { install: install.id, ...(install.channelId ? { channel: install.channelId } : {}) });
   }
@@ -311,8 +297,7 @@ export function createInstalls(o: InstallsOptions) {
     },
     /** Sends a gateway action for the channel now. False when it couldn't be sent. */
     action: (channelId: string, data: Record<string, unknown>) => {
-      const own = byChannel.get(channelId);
-      return (own && via(own)?.action(data)) ?? false;
+      return (byChannel.has(channelId) && carrier?.action(data)) || false;
     },
     /** Ends the install at Joystick, then removes it here. False if the channel has none. */
     async uninstall(channelId: string) {
@@ -332,14 +317,11 @@ export function createInstalls(o: InstallsOptions) {
     get size() {
       return gateways.size;
     },
+    /** Installs reachable right now: all of them while the bot's connection is up, none while it is down. */
     get connected() {
-      // With one connection for the whole bot, every install is reachable while it is up.
-      if (single) return carrier?.connected ? gateways.size : 0;
-      let n = 0;
-      for (const gw of gateways.values()) if (gw.connected) n++;
-      return n;
+      return carrier?.connected ? gateways.size : 0;
     },
-    /** Messages still queued to go out, over every connection. */
+    /** Messages still queued to go out, in every channel. */
     get waiting() {
       let n = 0;
       for (const box of outboxes.values()) n += box.waiting;
@@ -360,9 +342,3 @@ export function createInstalls(o: InstallsOptions) {
 }
 
 export type Installs = ReturnType<typeof createInstalls>;
-
-/** Whether an event from a connection belongs to that connection's own channel (or the channel isn't known yet). */
-export function ownsEvent(installChannel: string | null | undefined, ev: { channel_id?: unknown } | null | undefined): boolean {
-  if (!installChannel || ev?.channel_id == null) return true;
-  return String(ev.channel_id) === installChannel;
-}

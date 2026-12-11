@@ -66,17 +66,18 @@ afterAll(() => {
   for (const f of [DB, `${DB}-wal`, `${DB}-shm`]) rmSync(f, { force: true });
 });
 
-test("two streamers install the bot through the callback, and each install connects", async () => {
+test("two streamers install the bot through the callback, and the bot holds one connection for both", async () => {
   for (const channel of ["chA", "chB"]) {
     const res = await fetch(`${me}/callback?code=${joystick.approve(channel)}&state=x`, { redirect: "manual" });
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toStartWith(`/installed#c=${channel}&k=`);
   }
-  expect(await until(() => joystick.subscribed("chA") === 1 && joystick.subscribed("chB") === 1)).toBe(true);
+  expect(await until(() => joystick.subscribed("chA") + joystick.subscribed("chB") === 1)).toBe(true);
+  expect([...joystick.sockets].length).toBe(1);
   expect((await (await fetch(`${me}/health`)).json()).channels).toBe(2);
 });
 
-test("a tip delivered on both connections is handled once, and answered on its own channel's connection", async () => {
+test("a tip is handled once, and answered in its own channel", async () => {
   tip("chA", "tip-1", 50);
   expect(await until(() => joystick.actions.some((a) => a.data.text === "thanks for 50"))).toBe(true);
   expect(seen.tips).toEqual(["chA:kat:50"]);
