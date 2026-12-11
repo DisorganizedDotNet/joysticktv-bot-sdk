@@ -158,30 +158,27 @@ test("what a tip's handler says is saved with what it counted: a failed run leav
   expect(w.rows("SELECT count(*) AS n FROM outgoing_messages")[0].n).toBe(0);
 });
 
-test("while the connection is away nothing leaves the database; removing the bot from a channel removes what was waiting for it", async () => {
+test("chat still goes out while the connection is away (each channel's own token, over REST); removing the bot from a channel removes what was waiting for it", async () => {
   const w = world();
-  const a = w.bot();
+  const a = w.bot({ sendIntervalMs: 60_000 }); // slow: only the first message of a burst goes out
   await w.install(a, "chA");
   await w.install(a, "chB");
   expect(await until(() => [...w.joystick.sockets].filter((s) => s.data.subscribed).length === 1)).toBe(true);
-  // Joystick drops the bot's connection and won't take any install back for now.
-  for (const i of w.joystick.installs.values()) i.active = false;
-  w.state.blockToken = "refresh-";
+  // The connection drops and doesn't come back for now; REST still works.
+  const carrierToken = [...w.joystick.sockets][0].data.token;
+  w.state.blockToken = "nothing-matches";
   for (const ws of w.joystick.sockets) ws.close(1006, "gone");
   expect(await until(() => w.logs.some((l) => l.event === "gateway.disconnected"))).toBe(true);
-  a.bot.rt.say("chA", "are you there");
+  a.bot.rt.say("chA", "first a");
+  a.bot.rt.say("chA", "second a");
   a.bot.rt.say("chB", "hello b");
-  await Bun.sleep(1200); // a retry of the waiting messages has come round
-  expect(w.said("chA")).toEqual([]);
-  expect(w.said("chB")).toEqual([]);
-  expect(w.rows("SELECT channel_id, text FROM outgoing_messages ORDER BY channel_id")).toEqual([
-    { channel_id: "chA", text: "are you there" },
-    { channel_id: "chB", text: "hello b" },
-  ]);
+  expect(await until(() => w.said("chA").length === 1 && w.said("chB").length === 1)).toBe(true);
+  expect(w.rows("SELECT channel_id, text FROM outgoing_messages")).toEqual([{ channel_id: "chA", text: "second a" }]);
+  void carrierToken;
 
   a.bot.handleEvent({ type: "uninstalled", id: "u1", channel_id: "chA", text: "", data: { username: "a" } });
-  expect(await until(() => w.rows("SELECT count(*) AS n FROM outgoing_messages")[0].n === 1)).toBe(true);
-  expect(w.rows("SELECT channel_id FROM outgoing_messages")).toEqual([{ channel_id: "chB" }]);
+  expect(await until(() => w.rows("SELECT count(*) AS n FROM outgoing_messages")[0].n === 0)).toBe(true);
+  expect(w.said("chA")).toEqual(["first a"]);
 });
 
 test("what a tip's handler says is on record before the handler's transaction ends, so a stop right after the commit can't lose it", async () => {
@@ -284,7 +281,9 @@ test("single connection: one socket serves every install; each channel's events 
   expect(w.said("chC")).toContain("thanks for 5");
   expect(w.said("chA")).toEqual([]);
   expect(w.counted).toEqual(["chC:5"]);
-  expect(w.joystick.actions.every((x) => x.viaToken === carrierToken)).toBe(true);
+  // The connection only brings events in: every channel's chat went out over REST with that channel's own token.
+  expect(w.joystick.actions.every((x) => x.via === "rest" && x.viaToken === w.joystick.installs.get(x.channel)!.access)).toBe(true);
+  void carrierToken;
 
   // Every install's token is still looked after: REST calls use the channel's own.
   await a.bot.rt.joystickApi("chC", "GET", "/me/stream");
@@ -463,4 +462,20 @@ test("a streamer installing while the bot runs adds no connection, and their cha
   expect(await until(() => w.said("chB").length === 1)).toBe(true);
   w.tip("chB", "nt1", 25);
   expect(await until(() => w.counted.includes("chB:25"))).toBe(true);
+});
+
+test("a gateway-only action (unmute) is sent only for the channel whose token opened the connection; for the others it is false, not refused", async () => {
+  const w = world();
+  const a = w.bot();
+  await w.install(a, "chA");
+  await w.install(a, "chB");
+  expect(await until(() => [...w.joystick.sockets].filter((s) => s.data.subscribed).length === 1)).toBe(true);
+  const carrierChannel = [...w.joystick.installs.values()].find((i) => i.access === [...w.joystick.sockets][0].data.token)!.channel;
+  const other = carrierChannel === "chA" ? "chB" : "chA";
+  const beat = () => (a.bot.heartbeat(), w.logs.filter((l) => l.event === "bot.reported").at(-1));
+  expect(await until(() => beat().connected === 2)).toBe(true); // the bot has heard its subscription confirmed
+  expect(a.bot.rt.joystick(carrierChannel).moderation.unmute("kat")).toBe(true);
+  expect(a.bot.rt.joystick(other).moderation.unmute("kat")).toBe(false);
+  expect(await until(() => w.joystick.actions.some((x) => x.data.action === "unmute_user"))).toBe(true);
+  expect(w.logs.filter((l) => l.event === "gateway.action_refused")).toEqual([]);
 });

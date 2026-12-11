@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.1
+
+- **Chat goes out through Joystick's REST API, with each channel's own token.** 0.3.0 sent every channel's chat over
+  the bot's one connection, and Joystick refuses that for every channel but the one whose token opened it ("channel_id
+  must be the channel this token was installed on"): in a bot with several installs, chat in the other channels was
+  lost. Now each queued message is posted with `POST /chat/messages` (a whisper with `/chat/whispers`) using its
+  channel's token; the connection only brings events in. Chat no longer waits for the connection to be up.
+- A message Joystick refuses or that fails is said as `send.message_lost` (`reason`: `refused` or `failed`).
+  `send.mode_received` says once how Joystick reports posting chat (its undocumented `send_mode`).
+- A gateway-only action (`moderation.unmute`) is sent only for the channel whose token opened the connection; for the
+  others it returns false instead of being refused.
+
 ## 0.3.0
 
 - **One connection to Joystick per bot, always.** Joystick's docs say one gateway connection serves a whole

@@ -9,7 +9,7 @@ export function fakeJoystick() {
   const installs = new Map<string, FakeInstall>();
   const codes = new Map<string, string>();
   const sockets = new Set<any>();
-  const actions: { channel: string; viaToken: string; data: any }[] = [];
+  const actions: { channel: string; viaToken: string; via?: "rest"; data: any }[] = [];
   const rest: { method: string; path: string; auth: string | null; body: string }[] = [];
   const tokenCalls: string[] = [];
 
@@ -71,7 +71,16 @@ export function fakeJoystick() {
       const i = byAccess((req.headers.get("authorization") ?? "").replace("Bearer ", ""));
       if (!i) return [...installs.values()].some((x) => !x.active) ? Response.json({ errors: { bot: ["This bot has not been installed"] } }, { status: 400 }) : new Response("unauthorized", { status: 401 });
       if (url.pathname === "/api/v1/me/stream") return Response.json({ channel_id: i.channel, live: false });
-      if (url.pathname === "/api/v1/chat/whispers") return Response.json({ sent: true, username: JSON.parse(body).username }, { status: 201 });
+      if (url.pathname === "/api/v1/chat/whispers") {
+        const w = JSON.parse(body);
+        actions.push({ channel: i.channel, viaToken: i.access, via: "rest", data: { action: "send_whisper", username: w.username, text: w.text } });
+        return Response.json({ sent: true, username: w.username }, { status: 201 });
+      }
+      // Chat over REST: posted in the channel the token was installed on.
+      if (url.pathname === "/api/v1/chat/messages" && req.method === "POST") {
+        actions.push({ channel: i.channel, viaToken: i.access, via: "rest", data: { action: "send_message", text: JSON.parse(body).text } });
+        return Response.json({ sent: true, send_mode: "bot", text: JSON.parse(body).text });
+      }
       return new Response("not found", { status: 404 });
     },
     websocket: {
@@ -89,6 +98,11 @@ export function fakeJoystick() {
         }
         if (msg.command === "message") {
           const data = JSON.parse(msg.data);
+          // As the real gateway answers (seen live, 2026-12-11): an action for a channel other than the one the
+          // connection's token was installed on is refused.
+          const own = byAccess(ws.data.token)?.channel;
+          if (data.channel_id != null && own !== undefined && String(data.channel_id) !== own)
+            return ws.send(JSON.stringify({ identifier: ws.data.identifier, message: { error: "channel_id must be the channel this token was installed on" } }));
           actions.push({ channel: data.channel_id, viaToken: ws.data.token, data });
         }
       },

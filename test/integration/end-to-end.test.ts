@@ -96,7 +96,7 @@ test("a command is answered in its channel; the control link goes out as a REST 
   const whisper = joystick.rest.find((r) => r.path === "/api/v1/chat/whispers")!;
   expect(whisper.auth).toBe(`Bearer ${joystick.installs.get("chB")!.access}`);
   expect(JSON.parse(whisper.body).username).toBe("streamerb");
-  expect(joystick.actions.some((a) => String(a.data.text).includes("/control"))).toBe(false);
+  expect(joystick.actions.some((a) => a.data.action === "send_message" && String(a.data.text).includes("/control"))).toBe(false); // never in chat
 });
 
 test("when Joystick expires a token and closes the socket, the bot refreshes once, stores the new tokens and reconnects", async () => {
