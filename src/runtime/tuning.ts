@@ -104,7 +104,10 @@ export type Tuning = {
    * long after the viewer's last sign: arriving, or chatting or tipping while here.
    */
   presenceStaleMs: number;
-  /** Chat and tips this soon after a stream ended still belong to it (goodbyes, messages in flight): `rt.streams.forActivity`. */
+  /**
+   * Chat and tips this soon after a stream ended still belong to it (goodbyes, messages in flight):
+   * `rt.streams.forActivity`. A start this soon after the end resumes that stream (same number).
+   */
   streamGraceMs: number;
   /** How long `onShutdown` may take before the process exits anyway. */
   shutdownHookMs: number;

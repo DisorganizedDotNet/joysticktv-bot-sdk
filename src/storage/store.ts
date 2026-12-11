@@ -377,6 +377,14 @@ export function createStore(db: SdkDb, clock: Clock, channelOf: (accessToken: st
       /** The channel's latest stream (open or ended), or undefined before its first. */
       latest: (channelId: string) =>
         db.select().from(streamSessions).where(eq(streamSessions.channelId, channelId)).orderBy(desc(streamSessions.number)).limit(1).get(),
+      /** Opens the channel's stream `number` again (it ended moments ago, and the stream came back). */
+      reopen: (channelId: string, number: number) =>
+        db
+          .update(streamSessions)
+          .set({ endedAt: null })
+          .where(and(eq(streamSessions.channelId, channelId), eq(streamSessions.number, number)))
+          .returning()
+          .get(),
       /** Opens the channel's next stream at `at`. */
       open: (channelId: string, at: number) =>
         db

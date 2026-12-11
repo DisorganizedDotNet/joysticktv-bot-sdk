@@ -290,7 +290,9 @@ export type BotDefinition<S extends SettingsSchema, C extends Commands = Command
   onLiveStatus?(ctx: ChannelCtx<S>, live: boolean): void;
   /**
    * A stream started (see `rt.streams`): from Joystick's start event, or its stream status when the bot missed the
-   * event. Once per stream, after it is recorded. A bot restarting mid-stream doesn't get it again.
+   * event. Once per stream, after it is recorded. A bot restarting mid-stream doesn't get it again. A start within
+   * `tuning.streamGraceMs` of the last end resumes that stream: this is called again with the same number (after its
+   * `onStreamEnd`), so compare numbers to tell a resumed stream from a new one.
    */
   onStreamStart?(ctx: ChannelCtx<S>, stream: StreamSession): void;
   /** A stream ended (from Joystick's end event, its stream status, or the bot being removed). Once per stream. */

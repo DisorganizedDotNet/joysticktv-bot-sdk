@@ -13,7 +13,8 @@ type Change = { started?: StreamSession; ended?: StreamSession };
 /**
  * `sameStreamMs`: a second start within this long of the first is the same stream (Joystick can send more than one
  * start-like event). `statusLagMs`: for this long after an end event, Joystick's status saying "live" is taken as lag,
- * not a new stream (a start event always counts).
+ * not a new stream (a start event always counts). `streamGraceMs`: a start this soon after the end resumes the stream
+ * that ended (a dropped connection, OBS restarted): same number, no longer ended.
  */
 export function createStreams(store: Store, now: () => number, t: Pick<Tuning, "sameStreamMs" | "statusLagMs" | "streamGraceMs">) {
   const shape = (r: { number: number; startedAt: number; endedAt: number | null }): StreamSession => ({
@@ -32,6 +33,10 @@ export function createStreams(store: Store, now: () => number, t: Pick<Tuning, "
       return { ended: ended && shape(ended), started: shape(store.streams.open(channelId, at)) };
     }
     if (from === "status" && latest?.endedAt != null && at - latest.endedAt < t.statusLagMs) return {};
+    if (latest?.endedAt != null && at - latest.endedAt <= t.streamGraceMs) {
+      const resumed = store.streams.reopen(channelId, latest.number);
+      if (resumed) return { started: shape(resumed) };
+    }
     return { started: shape(store.streams.open(channelId, at)) };
   }
 
