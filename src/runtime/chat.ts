@@ -121,8 +121,9 @@ export function createChat<S extends SettingsSchema>(o: {
         log.debug("private_received", "chat message that isn't public", { channel: chat.channelId, visibility: chat.visibility.slice(0, 40) });
       }
     }
-    // Whose channel this is. Joystick names the streamer on chat messages.
-    const owner = chat.streamer ? usernameShaped(chat.streamer) : null;
+    // Whose channel this is. Joystick names the streamer on new_message; the older ChatMessage shape names nobody and
+    // only marks the streamer's own messages (author.isStreamer), so there it's the author of one of those.
+    const owner = chat.streamer ? usernameShaped(chat.streamer) : chat.roles.streamer ? usernameShaped(chat.username) : null;
     if (owner) {
       try {
         rt.store.channels.noteStreamer(chat.channelId, owner);

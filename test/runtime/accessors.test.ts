@@ -84,3 +84,23 @@ test("startTelemetry does nothing without an endpoint, and can be turned off", a
   await off.flush();
   expect(startTelemetry({ serviceName: "acc", env: { OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:1", OTEL_SDK_DISABLED: "true" } }).on).toBe(false);
 });
+
+test("the owner's name is learned from both chat shapes: new_message names them, ChatMessage marks their own messages", () => {
+  const t = testBot((o: BotOptions) => createBot({ info, scopes: [], ...minimalCommands } as any, { ...o, logSink: () => {} }));
+  t.install();
+  t.bot.handleEvent({ event: "ChatMessage", id: "v1", channelId: t.CHANNEL, text: "hi", author: { username: "viewer" } });
+  expect(t.bot.rt.streamerName(t.CHANNEL)).toBeNull(); // a viewer's message names nobody
+  t.bot.handleEvent({ event: "ChatMessage", id: "s1", channelId: t.CHANNEL, text: "hello", author: { username: "HostName", isStreamer: true } });
+  expect(t.bot.rt.streamerName(t.CHANNEL)).toBe("HostName");
+});
+
+test("testBot's rest option answers the bot's REST calls, with the channel its token carries", async () => {
+  const calls: unknown[] = [];
+  const t = testBot((o: BotOptions) => createBot({ info, scopes: [], ...minimalCommands } as any, { ...o, logSink: () => {} }), {
+    rest: (call) => (calls.push(call), call.path.startsWith("/tip-menus") ? { data: [{ id: 1 }] } : undefined),
+  });
+  t.install();
+  expect(await t.bot.rt.joystick(t.CHANNEL).tipMenus.list()).toEqual({ data: [{ id: 1 }] } as any);
+  expect(calls).toEqual([{ channelId: t.CHANNEL, method: "GET", path: "/tip-menus", body: undefined }]);
+  await expect(t.bot.rt.joystickApi(t.CHANNEL, "GET", "/followers")).rejects.toThrow("404");
+});

@@ -17,7 +17,23 @@ export type SentMessage = { channelId: string; kind: MessageKind; text: string; 
  * Builds a bot with an in-memory database, a fake clock and captured chat output, and gives helpers to feed it
  * Joystick events. `make` is the bot's factory, e.g. `(opts) => makeMyBot(opts)`.
  */
-export function testBot<B extends Bot>(make: (opts: BotOptions) => B, opts: { config?: Partial<BotConfig> } = {}) {
+/**
+ * One REST call the bot made to Joystick, as `testBot`'s `rest` sees it: the channel whose token it carried, and the
+ * path under /api/v1 (e.g. "/tip-menus").
+ */
+export type RestCall = { channelId: string | null; method: string; path: string; body: unknown };
+
+export function testBot<B extends Bot>(
+  make: (opts: BotOptions) => B,
+  opts: {
+    config?: Partial<BotConfig>;
+    /**
+     * Answers the bot's calls to Joystick's REST API (whispers are already faked). Return the JSON body Joystick would
+     * send, a `Response` for another status, or undefined for a 404.
+     */
+    rest?: (call: RestCall) => unknown | Promise<unknown>;
+  } = {},
+) {
   let now = 1_800_000_000_000;
   const clock = { now: () => now };
   const sent: SentMessage[] = [];
@@ -31,6 +47,18 @@ export function testBot<B extends Bot>(make: (opts: BotOptions) => B, opts: { co
       const body = JSON.parse(String(init.body)) as { username: string; text: string };
       sent.push({ channelId: "(rest)", kind: "whisper", text: body.text, to: body.username });
       return new Response(JSON.stringify({ sent: true, username: body.username }), { status: 201 });
+    }
+    if (opts.rest && u.pathname.startsWith("/api/v1/")) {
+      // The channel is the one named in the install's token (as `install()` makes it).
+      const token = String((init?.headers as Record<string, string> | undefined)?.Authorization ?? (init?.headers as Record<string, string> | undefined)?.authorization ?? "").replace(/^Bearer /, "");
+      let channelId: string | null = null;
+      try {
+        channelId = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString()).channel_id ?? null;
+      } catch {}
+      const raw = typeof init?.body === "string" ? init.body : null;
+      const answer = await opts.rest({ channelId, method: init?.method ?? "GET", path: u.pathname.slice("/api/v1".length) + u.search, body: raw ? JSON.parse(raw) : undefined });
+      if (answer instanceof Response) return answer;
+      if (answer !== undefined) return new Response(JSON.stringify(answer), { status: 200, headers: { "content-type": "application/json" } });
     }
     return new Response("not faked in tests", { status: 404 });
   }) as unknown as NonNullable<BotOptions["fetch"]>;
