@@ -132,6 +132,29 @@ test("removing the bot ends the stream; nothing is recorded for a channel withou
   expect(t.bot.rt.streams.current("elsewhere")).toBeNull();
 });
 
+test("removing the bot ends the stream while onStreamEnd can still see who was watching; then presence goes", async () => {
+  const seen: string[][] = [];
+  let bot!: ReturnType<typeof createBot>;
+  const t = testBot((opts: BotOptions) => {
+    bot = createBot(
+      {
+        info: { name: "Streams", slug: "streams", emoji: "📺", operatorName: "T", contactEmail: "" },
+        scopes: [],
+        ...minimalCommands,
+        onStreamEnd: (ctx) => seen.push(bot.rt.presence.here(ctx.channelId).map((p) => p.username)),
+      },
+      opts,
+    );
+    return bot;
+  });
+  t.install();
+  t.bot.handleEvent(event("started", "e1"));
+  t.presence("Kat");
+  await t.bot.rt.uninstall(t.CHANNEL);
+  expect(seen).toEqual([["Kat"]]);
+  expect(t.bot.rt.presence.here(t.CHANNEL)).toEqual([]);
+});
+
 test("isStreamer: the channel owner as chat names them, any case; nobody before any chat", () => {
   const t = testBot(makeTracker([]));
   t.install();

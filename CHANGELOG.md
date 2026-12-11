@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1
+
+- Removing the bot ends the channel's stream before forgetting who was watching, so `onStreamEnd` still sees
+  `rt.presence.here` (a bot counting watchers at the end counts them on an uninstall too).
+
 ## 0.6.0
 
 - A start within `tuning.streamGraceMs` (15 minutes) of a stream's end resumes that stream: same number, no longer
