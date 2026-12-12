@@ -285,8 +285,11 @@ export type BotDefinition<S extends SettingsSchema, C extends Commands = Command
   about?(ctx: ChannelCtx<S>): string;
   /** The channel's OBS overlay link, for `ctx.sendOverlayLink()`. */
   overlayUrl?(channelId: string): string;
-  /** The overlay's Browser Source size, whispered with its link. */
-  overlaySize?: OverlaySize;
+  /**
+   * The overlay's Browser Source size, whispered with its link. A function when the size depends on the channel (an
+   * overlay whose looks, picked in a setting, differ in size).
+   */
+  overlaySize?: OverlaySize | ((channelId: string) => OverlaySize);
   /** A second whisper after the overlay link, e.g. another overlay the bot offers. May carry links (it's a whisper). */
   overlayNote?(channelId: string): string;
   /** Tips from viewers (not blocked ones, unless `receiveBlockedTips`). Deduplicated by event id. Never a test tip. */

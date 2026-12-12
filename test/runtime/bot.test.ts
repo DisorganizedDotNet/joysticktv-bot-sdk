@@ -376,6 +376,26 @@ describe("overlay", () => {
     expect(t.take()).toEqual(["🖥️ The Echo overlay link is on your control page.", "🖥️ The Echo overlay link is on the streamer's control page."]);
   });
 
+  test("an overlay whose size depends on the channel (a look the streamer picked) whispers that channel's size", async () => {
+    const b = testBot((opts) =>
+      createBot(
+        {
+          info: { name: "Ov", slug: "ov", emoji: "🖼️", operatorName: "", contactEmail: "" },
+          scopes: [],
+          commands: wordCommands("ov", { "": { what: "s", reply: "whisper", who: "mods" } }, { bareId: "status" }),
+          handlers: { status: (ctx) => ctx.sendOverlayLink() },
+          overlayUrl: () => "https://bot.test/o",
+          overlaySize: (ch) => (ch === "ch1" ? { width: 960, height: 110 } : { width: 1, height: 1 }),
+        },
+        opts,
+      ),
+    );
+    b.allowWhispers();
+    b.chat("Host", "!ov", { badges: ["streamer"] });
+    await tick();
+    expect(b.sent.map((s) => s.text)).toEqual(["🖥️ Ov overlay for OBS (Browser Source, 960 × 110): https://bot.test/o"]);
+  });
+
   test("a bot's messages replace the SDK's", () => {
     const b = testBot((opts) =>
       createBot(

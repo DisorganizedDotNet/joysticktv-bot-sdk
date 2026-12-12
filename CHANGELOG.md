@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.1
+
+- `overlaySize` may be a function of the channel, for an overlay whose looks (picked in a setting) differ in size:
+  `ctx.sendOverlayLink()` whispers the size of that channel's look.
+
 ## 0.8.0
 
 - `rt.tipsWaiting(channelId)`: tips taken in but not handled yet (waiting for the tipper's `!tip` line, or for a retry),
