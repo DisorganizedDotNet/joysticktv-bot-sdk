@@ -74,7 +74,8 @@ export function createLinks<S extends SettingsSchema>(o: {
     const url = def.overlayUrl?.(ch);
     if (!url || cooldowns.hit(`${ch}:overlay-link:${chat.username.toLowerCase()}`, t.linkResendSeconds)) return;
     const name = def.info.name;
-    const size = def.overlaySize ? overlaySizeText(def.overlaySize) : "";
+    const sized = typeof def.overlaySize === "function" ? def.overlaySize(ch) : def.overlaySize;
+    const size = sized ? overlaySizeText(sized) : "";
     whisperLink(chat, "overlay", m.overlayLink({ name, url, size }), m.overlayLinkElsewhere({ name, asker: chat.roles.streamer ? "streamer" : "mod" }));
     const extra = def.overlayNote?.(ch);
     if (extra && hasWhisper(rt, ch)) void rt.whisper(ch, chat.username, extra);
