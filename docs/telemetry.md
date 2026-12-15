@@ -96,6 +96,10 @@ Every metric has a `bot` attribute (the bot's slug).
 | `joystick.token.refreshes` | counter | `result` (`ok`, `revoked`, `failed`) |
 | `http.server.request.duration` | histogram, seconds | `method`, `group`, `status` |
 
+`bot.events.abandoned`, `bot.outbox.dropped`, `joystick.gateway.refused_actions` and `joystick.token.refreshes` are
+reported at zero from the start, so an alert on their increase sees the first one. The other counters appear with their
+first count.
+
 ## Errors
 
 `onError(err, { where, channelId })` on the bot definition is called with every error the SDK catches: a handler or

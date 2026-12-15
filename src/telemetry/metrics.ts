@@ -13,6 +13,9 @@ export type CommandOutcome = "ran" | "bad_arguments" | "blocked" | "paused" | "n
 /** Numbers read when metrics are collected, not counted as they happen. */
 export type Gauges = { installs(): number; connected(): number; queued(): number };
 
+const DROP_REASONS = ["stale", "too_many_commands", "too_many_tips"] as const;
+const REFRESH_RESULTS = ["ok", "revoked", "failed"] as const;
+
 export function createMetrics(bot: string) {
   const meter = metrics.getMeter(INSTRUMENTATION);
   const base: Attributes = { bot };
@@ -40,6 +43,13 @@ export function createMetrics(bot: string) {
   const queued = meter.createObservableGauge("bot.outbox.queued", { description: "Outgoing messages waiting to be sent" });
   let unobserve: (() => void) | undefined;
 
+  // Counters that say something went wrong start at zero instead of appearing with their first count: to Prometheus a
+  // series that first appears at 1 never increased, so an alert on its increase would miss the first one.
+  eventsAbandoned.add(0, with_({ type: "tipped" })); // only tips are retried and given up on
+  refused.add(0, base);
+  for (const reason of DROP_REASONS) dropped.add(0, with_({ reason }));
+  for (const result of REFRESH_RESULTS) tokenRefreshes.add(0, with_({ result }));
+
   return {
     event: (type: string) => eventsReceived.add(1, with_({ type: typeOf(type) })),
     duplicate: (type: string) => eventsDuplicate.add(1, with_({ type: typeOf(type) })),
@@ -51,9 +61,9 @@ export function createMetrics(bot: string) {
     command: (verb: string, outcome: CommandOutcome) => commands.add(1, with_({ verb, outcome })),
     disconnect: (code: number) => disconnects.add(1, with_({ code })),
     refusedAction: () => refused.add(1, base),
-    dropped: (reason: "stale" | "too_many_commands" | "too_many_tips", count = 1) => dropped.add(count, with_({ reason })),
+    dropped: (reason: (typeof DROP_REASONS)[number], count = 1) => dropped.add(count, with_({ reason })),
     rest: (method: string, route: string, status: number, seconds: number) => restDuration.record(seconds, with_({ method, route, status })),
-    tokenRefresh: (result: "ok" | "revoked" | "failed") => tokenRefreshes.add(1, with_({ result })),
+    tokenRefresh: (result: (typeof REFRESH_RESULTS)[number]) => tokenRefreshes.add(1, with_({ result })),
     http: (method: string, group: string, status: number, seconds: number) => httpDuration.record(seconds, with_({ method, group, status })),
     /** Says where the gauges read their numbers from. Returns nothing; `close` stops them. */
     observe(read: Gauges) {

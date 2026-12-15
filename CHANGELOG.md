@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.2
+
+- An install code Joystick refuses (the callback page opened twice, an expired code, a made-up one) is logged as the
+  warning `install.code_refused`, not the error `install.add_failed`. Every other failed install is still an error.
+- `bot.events.abandoned`, `bot.outbox.dropped`, `joystick.gateway.refused_actions` and `joystick.token.refreshes` are
+  reported at zero from the start: an alert on their increase missed the first one after a start.
+
 ## 0.8.1
 
 - `overlaySize` may be a function of the channel, for an overlay whose looks (picked in a setting) differ in size:
