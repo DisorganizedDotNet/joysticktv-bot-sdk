@@ -147,6 +147,23 @@ test("events and commands are counted by type, verb and what became of them", as
   expect((await points("bot.handler.duration")).some((p) => p.attributes.handler === "command:status")).toBe(true);
 });
 
+test("the counters that say something went wrong are there at zero from the start", async () => {
+  // One that first appears at 1 never went up as far as Prometheus can tell, so an alert on its increase stays quiet.
+  const t = testBot((o) =>
+    createBot(
+      { info: { name: "Calm", slug: "calm", emoji: "🌤️", operatorName: "Test", contactEmail: "" }, scopes: [], commands: wordCommands("calm", { "": { what: "Pong", reply: "chat" } }, { bareId: "status" }), handlers: { status: (ctx) => ctx.reply("pong") } },
+      { ...o, logSink: () => {} },
+    ),
+  );
+  const calm = async (name: string) =>
+    (await points(name)).filter((p) => p.attributes.bot === "calm").map((p) => [p.attributes.type ?? p.attributes.reason ?? p.attributes.result ?? "", p.value]);
+  expect(await calm("bot.events.abandoned")).toEqual([["tipped", 0]]);
+  expect((await calm("bot.outbox.dropped")).sort()).toEqual([["stale", 0], ["too_many_commands", 0], ["too_many_tips", 0]]);
+  expect((await calm("joystick.token.refreshes")).sort()).toEqual([["failed", 0], ["ok", 0], ["revoked", 0]]);
+  expect(await calm("joystick.gateway.refused_actions")).toEqual([["", 0]]);
+  t.bot.stop();
+});
+
 test("a call to Joystick's REST API is a span and a timing, named by endpoint family only", async () => {
   const t = start(fresh(), [], { fetch: async () => json({ items: [] }) });
   t.bot.rt.store.installs.save({ accessToken: jwt("ch1"), refreshToken: "r", expiresAt: Date.now() + 30 * 86_400_000 });

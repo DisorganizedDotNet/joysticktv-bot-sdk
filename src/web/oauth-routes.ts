@@ -1,6 +1,6 @@
 // The two pages of an install: /install sends the streamer to Joystick's consent screen, /callback takes them back.
 import { Elysia, t } from "elysia";
-import type { OAuth } from "../joystick/oauth";
+import { TokenError, type OAuth } from "../joystick/oauth";
 import type { Install, Store } from "../storage/store";
 import { sdkLog, type Logger } from "../telemetry/log";
 
@@ -38,7 +38,10 @@ export function oauthRoutes(o: {
           const secret = o.giveSecret ? `&k=${row.controlSecret}` : "";
           return redirect(`${installedPage}#c=${encodeURIComponent(install.channelId)}${secret}`);
         } catch (e) {
-          log.error("add_failed", "install failed", {}, e);
+          // A code works once and not for long, so one Joystick refuses is this page opened twice (the install itself
+          // went through the first time), left too long, or made up by a stranger: nothing is wrong with the bot.
+          if (e instanceof TokenError && e.isRevoked) log.warn("code_refused", "Joystick refused the install code (already used, expired or made up)", { status: e.status });
+          else log.error("add_failed", "install failed", {}, e);
           return redirect(`${installedPage}#error=exchange`);
         }
       },
