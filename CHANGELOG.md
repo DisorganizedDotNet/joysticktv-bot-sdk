@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.3
+
+- The install callback opened twice (a reload, a double click) says the bot is installed instead of "Couldn't finish
+  installing": the code is traded once, and a repeat within ten minutes gets the installed page without the control
+  link. Logged as `install.repeat_handled` (info).
+
 ## 0.8.2
 
 - An install code Joystick refuses (the callback page opened twice, an expired code, a made-up one) is logged as the
