@@ -134,5 +134,8 @@
     "bun",
     "astro-component",
     "withastro"
-  ]
+  ],
+  "overrides": {
+    "domutils": "4.1.2"
+  }
 }
